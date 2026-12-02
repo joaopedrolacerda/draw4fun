@@ -193,7 +193,10 @@
 
   function selectColor(next: string): void {
     color = next;
-    if (editor) editor.ink = { ...editor.ink, color: next };
+    if (!editor) return;
+    editor.ink = { ...editor.ink, color: next };
+    // Com algo selecionado, a cor vale também para o que já está desenhado.
+    if (editor.setSelectionColor(next)) requestDraw();
   }
 
   function deleteSelected(): void {

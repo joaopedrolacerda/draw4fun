@@ -340,6 +340,12 @@ impl Board {
         self.inner.can_redo()
     }
 
+    /// Troca a cor do traço; `false` se nada mudou (mesma cor ou imagem).
+    #[wasm_bindgen(js_name = setStrokeColor)]
+    pub fn set_stroke_color(&mut self, id: &str, color: &str) -> Result<bool, JsError> {
+        self.inner.set_stroke_color(id, color).map_err(js_err)
+    }
+
     pub fn remove(&mut self, id: &str) -> Result<(), JsError> {
         self.inner.delete(id).map_err(js_err)
     }

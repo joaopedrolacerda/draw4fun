@@ -245,6 +245,23 @@ describe('Editor', () => {
       expect(editor.board.kind(r)).toBe('rectangle'); // continua no arquivo, marcado como apagado
     });
 
+    it('trocar a cor pinta todos os selecionados num passo só do desfazer', () => {
+      const r = editor.board.addRectangle(0, 0, 100, 50, '#000', 2, 1);
+      const f = editor.board.addFigure(200, 0, 40, 80, '#000', 2, 1);
+      editor.board.endStep();
+      expect(editor.setSelectionColor('#c2410c')).toBe(false); // sem seleção
+      editor.selectAll();
+      onDocumentChange.mockClear();
+      expect(editor.setSelectionColor('#c2410c')).toBe(true);
+      expect(editor.board.strokeColor(r)).toBe('#c2410c');
+      expect(editor.board.strokeColor(f)).toBe('#c2410c');
+      expect(onDocumentChange).toHaveBeenCalledTimes(1);
+      expect(editor.setSelectionColor('#c2410c')).toBe(false); // já é essa cor
+      editor.undo();
+      expect(editor.board.strokeColor(r)).toBe('#000');
+      expect(editor.board.strokeColor(f)).toBe('#000');
+    });
+
     it('trocar de ferramenta desfaz a seleção', () => {
       const r = editor.board.addRectangle(0, 0, 100, 50, '#000', 2, 1);
       editor.tool = 'select';

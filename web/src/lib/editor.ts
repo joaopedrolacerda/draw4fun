@@ -215,6 +215,19 @@ export class Editor {
   }
 
   /**
+   * Pinta os selecionados com `color`, num passo só do desfazer. Devolve `false` se nada
+   * mudou (sem seleção, já tinham essa cor ou são imagens).
+   */
+  setSelectionColor(color: string): boolean {
+    let changed = false;
+    for (const id of this.selection) changed = this.board.setStrokeColor(id, color) || changed;
+    if (!changed) return false;
+    this.board.endStep();
+    this.events.onDocumentChange?.();
+    return true;
+  }
+
+  /**
    * Põe uma imagem no quadro, centrada em `centerScreen` e ocupando no máximo `fraction`
    * da tela, e já deixa selecionada (com a
    * ferramenta de seleção) para poder mover e redimensionar em seguida.

@@ -398,6 +398,19 @@ impl Board {
         self.get(id).and_then(geometry::bounds)
     }
 
+    /// Troca a cor do traço. Devolve `false` sem mexer em nada quando a cor já é essa ou o
+    /// elemento é uma imagem (que não tem traço), para não gerar versão nova à toa.
+    pub fn set_stroke_color(&mut self, id: &str, color: &str) -> Result<bool, CoreError> {
+        let el = self.get(id).ok_or_else(|| CoreError::NotFound(id.into()))?;
+        if el.style.stroke_color == color || matches!(el.shape, Shape::Image { .. }) {
+            return Ok(false);
+        }
+        self.record(id);
+        self.element_mut(id)?.style.stroke_color = color.to_owned();
+        self.touch(id)?;
+        Ok(true)
+    }
+
     pub fn delete(&mut self, id: &str) -> Result<(), CoreError> {
         self.record(id);
         self.element_mut(id)?.deleted = true;
@@ -850,5 +863,27 @@ mod tests {
             again.get(&arrow).map(|e| &e.shape),
             Some(Shape::Arrow { head: true, .. })
         ));
+    }
+
+    #[test]
+    fn trocar_a_cor_grava_versao_nova_e_desfaz() {
+        let mut board = Board::new(5);
+        let id = board.add_figure(0.0, 0.0, 10.0, 20.0, Style::default());
+        board.end_step();
+        let version = board.get(&id).map(|e| e.version);
+        assert!(board.set_stroke_color(&id, "#c2410c").unwrap());
+        board.end_step();
+        let el = board.get(&id).unwrap();
+        assert_eq!(el.style.stroke_color, "#c2410c");
+        assert_eq!(Some(el.version), version.map(|v| v + 1));
+        assert!(!board.set_stroke_color(&id, "#c2410c").unwrap());
+        assert!(matches!(
+            board.set_stroke_color("nada", "#000"),
+            Err(CoreError::NotFound(_))
+        ));
+        assert!(board.undo());
+        assert_eq!(board.get(&id).unwrap().style.stroke_color, "#1f2933");
+        let again = Board::from_json(&board.to_json().unwrap(), 1).unwrap();
+        assert_eq!(again.get(&id).unwrap().style.stroke_color, "#1f2933");
     }
 }
