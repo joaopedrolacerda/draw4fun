@@ -15,6 +15,10 @@ interface Cached {
   mode: PaintMode;
   color: string;
   width: number;
+  /** Miolo pintado, em formas fechadas. */
+  fill?: { path: Path2D; color: string };
+  /** Texto no meio de uma linha, e a área dele (onde a linha fica interrompida). */
+  label?: { lines: string[]; fontSize: number; area: Rect };
   /** Só para texto: conteúdo, tamanho da fonte e canto superior esquerdo. */
   text?: { lines: string[]; fontSize: number; x: number; y: number };
   /** Só para imagem: chave do arquivo e limites. */
@@ -76,9 +80,11 @@ export class Renderer {
     const frame = exportFrame(
       ordered.map((id) => {
         const [minX = NaN, minY = NaN, maxX = NaN, maxY = NaN] = board.bounds(id) ?? [];
-        // Metade da espessura do traço fica para fora dos limites do elemento.
+        // Metade da espessura do traço fica para fora dos limites do elemento, e o texto de
+        // uma linha pode ser mais largo que ela.
         const half = (board.strokeWidth(id) ?? 0) / 2;
-        return [minX - half, minY - half, maxX + half, maxY + half];
+        const [lx0 = minX, ly0 = minY, lx1 = maxX, ly1 = maxY] = board.labelBounds(id) ?? [];
+        return [Math.min(minX - half, lx0), Math.min(minY - half, ly0), Math.max(maxX + half, lx1), Math.max(maxY + half, ly1)];
       }),
       options,
     );
@@ -120,11 +126,21 @@ export class Renderer {
   ): void {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    const shown = new Set(ids);
     for (const id of ids) {
       const item = this.lookup(board, id);
-      if (!item || id === hiddenId) continue;
+      if (!item) continue;
       const color = displayInk(item.color, background);
-      if (item.image) {
+      if (item.text) drawMindPath(ctx, board, id, shown, color, item.width);
+      // A linha continua aparecendo enquanto o texto dela é editado.
+      if (id === hiddenId && item.mode !== 'stroke') continue;
+      if (item.fill) {
+        ctx.fillStyle = item.fill.color;
+        ctx.fill(item.fill.path);
+      }
+      if (item.label) {
+        drawLabelled(ctx, item, item.label, color, id !== hiddenId);
+      } else if (item.image) {
         this.drawImage(ctx, board, item.image, zoom);
       } else if (item.text) {
         const t = item.text;
@@ -201,6 +217,17 @@ export class Renderer {
       color: board.strokeColor(id) ?? '#000',
       width: board.strokeWidth(id) ?? 1,
     };
+    const fillData = board.fillPath(id);
+    if (fillData) {
+      const fillPath = new Path2D();
+      decodePath(fillData, fillPath);
+      item.fill = { path: fillPath, color: board.fillColor(id) ?? 'transparent' };
+    }
+    const area = board.labelBounds(id);
+    if (area) {
+      const [minX = 0, minY = 0, maxX = 0, maxY = 0] = area;
+      item.label = { lines: lines(board.label(id) ?? ''), fontSize: board.labelFontSize(id) ?? 20, area: { minX, minY, maxX, maxY } };
+    }
     if (mode === 'image') {
       const b = board.bounds(id);
       const [x = 0, y = 0, maxX = 0, maxY = 0] = b ?? [];
@@ -218,6 +245,44 @@ export class Renderer {
     this.cache.set(id, item);
     return item;
   }
+}
+
+/** Moldura da ideia central ou linha até a ideia mãe. Fora do cache: muda quando a mãe se move. */
+function drawMindPath(ctx: CanvasRenderingContext2D, board: Board, id: string, shown: ReadonlySet<string>, color: string, width: number): void {
+  const data = board.mindPath(id);
+  const parent = data && board.mindParent(id);
+  // Exportando só uma parte do mapa, a linha não aponta para uma ideia que não está ali.
+  if (!data || (parent && !shown.has(parent))) return;
+  const path = new Path2D();
+  decodePath(data, path);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke(path);
+}
+
+/** Linha com texto no meio: ela é cortada na área do texto, em vez de passar por trás das letras. */
+function drawLabelled(ctx: CanvasRenderingContext2D, item: Cached, label: NonNullable<Cached['label']>, color: string, showText: boolean): void {
+  const { minX, minY, maxX, maxY } = label.area;
+  const far = 1e6;
+  const outside = new Path2D();
+  outside.rect(minX - far, minY - far, maxX - minX + far * 2, maxY - minY + far * 2);
+  outside.rect(minX, minY, maxX - minX, maxY - minY);
+  ctx.save();
+  ctx.clip(outside, 'evenodd');
+  ctx.strokeStyle = color;
+  ctx.lineWidth = item.width;
+  ctx.stroke(item.path);
+  ctx.restore();
+  if (!showText) return;
+  ctx.save();
+  ctx.font = fontString(label.fontSize);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = color;
+  const lh = label.fontSize * LINE_HEIGHT;
+  const top = (minY + maxY - label.lines.length * lh) / 2;
+  label.lines.forEach((line, i) => ctx.fillText(line, (minX + maxX) / 2, top + i * lh + lh / 2));
+  ctx.restore();
 }
 
 /** Grade de pontinhos que acompanha o zoom; some quando fica densa demais. */

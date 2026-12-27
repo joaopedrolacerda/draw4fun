@@ -48,6 +48,18 @@ export function luminance(color: string): number | null {
   return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
 }
 
+/** Mistura a cor com branco: `amount` 0 é a própria cor, 1 é branco. Só entende `#rgb` e `#rrggbb`. */
+export function tint(color: string, amount: number): string {
+  if (luminance(color) === null) return color;
+  const digits = color.trim().slice(1);
+  const hex = digits.length === 3 ? [...digits].map((c) => c + c).join('') : digits;
+  const mix = (i: number) => {
+    const v = parseInt(hex.slice(i, i + 2), 16);
+    return Math.round(v + (255 - v) * amount).toString(16).padStart(2, '0');
+  };
+  return `#${mix(0)}${mix(2)}${mix(4)}`;
+}
+
 export function isDark(color: string): boolean {
   return (luminance(color) ?? 1) < 0.2;
 }

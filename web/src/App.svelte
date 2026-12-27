@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Icon, { type IconName } from './components/Icon.svelte';
   import DriveMenu from './components/DriveMenu.svelte';
+  import LibraryPanel from './components/LibraryPanel.svelte';
   import DiagramDialog from './components/DiagramDialog.svelte';
   import { DriveApi } from './lib/drive/api';
   import { RedirectAuth } from './lib/drive/auth';
@@ -9,15 +10,20 @@
   import { localSyncStateStore } from './lib/drive/sync';
   import { worldToScreen, type Camera, type Vec } from './lib/camera';
   import { boardFromJson, isClipboard, loadCore, newBoard } from './lib/core';
-  import { Editor, INK_COLORS, type PointerInput, type TextRequest, type Tool } from './lib/editor';
+  import { Editor, INK_COLORS, LABEL_FONT_SIZE, type PointerInput, type TextRequest, type Tool } from './lib/editor';
+  import type { BoardHost } from './lib/host';
   import { Renderer } from './lib/renderer';
-  import { BACKGROUNDS, DEFAULT_BACKGROUND, displayInk, isDark, resolveBackground } from './lib/background';
+  import { BACKGROUNDS, DEFAULT_BACKGROUND, displayInk, isDark, resolveBackground, tint } from './lib/background';
   import { DEFAULT_EXPORT } from './lib/exportImage';
   import { ACCEPTED_TYPES, loadImageFile, pickImageFiles, type LoadedImage } from './lib/images';
+  import type { DiagramShape } from './lib/diagramShapes';
   import { BLANK_DIAGRAM, TEMPLATES, type DiagramInsert } from './lib/mermaid';
   import { BLANK_PLAIN } from './lib/plainDiagram';
   import { Autosaver, EmergencyBackup, IndexedDbStore, type SaveStatus } from './lib/storage';
   import { DEFAULT_FONT_SIZE, FONT_FAMILY, LINE_HEIGHT, fontString, measureText, type TextSize } from './lib/text';
+
+  /** Só dentro de outro programa (plugin do Obsidian): ele guarda o arquivo no lugar do navegador. */
+  let { host }: { host?: BoardHost } = $props();
 
   const tools: { id: Tool; label: string; icon: IconName; key: string }[] = [
     { id: 'select', label: 'Seleção', icon: 'select', key: 'V' },
@@ -44,6 +50,7 @@
     fontSize: number;
   }
 
+  let root: HTMLElement | undefined = $state();
   let canvas: HTMLCanvasElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
   let tool = $state<Tool>('pencil');
@@ -64,11 +71,17 @@
   let canUndo = $state(false);
   /** Sem ID de cliente configurado, o Drive fica escondido (veja o README). */
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || null;
+  /** Dentro de um hospedeiro não há Drive: quem sincroniza é ele. */
+  const driveAvailable = $derived(googleClientId !== null && !host);
   let driveState = $state<DriveUiState>('off');
   let driveDetail = $state<string | null>(null);
   let driveFolderUrl = $state<string | null>(null);
   let drive: DriveController | null = null;
   let canRedo = $state(false);
+  /** Painel de bibliotecas aberto. */
+  let libraryOpen = $state(false);
+  /** Miolo da seleção: sem o que pintar, vazio ou já pintado. */
+  let selectionFill = $state<'none' | 'empty' | 'filled'>('none');
   /** Janela de diagrama aberta: título, texto inicial e se o texto é simples ou Mermaid. */
   let diagram = $state<{ title: string; code: string; language: 'plain' | 'mermaid' } | null>(null);
   /** Submenu de diagrama aberto, posicionado embaixo do botão (fora da barra, que rola). */
@@ -80,7 +93,9 @@
 
   let editor: Editor | null = null;
   let autosaver: Autosaver | null = null;
-  const renderer = new Renderer(() => requestDraw());
+  let renderer = new Renderer(() => requestDraw());
+  /** Trocando o quadro por um conteúdo que já está no arquivo: não é mudança a gravar. */
+  let replacing = false;
   /** Cópia síncrona do desenho para quando a página sai (fechar, recarregar, ir para o Google). */
   const emergencyBackup = new EmergencyBackup();
   let fileInput: HTMLInputElement | undefined = $state();
@@ -99,14 +114,20 @@
     });
   }
 
+  /** Embaixo do botão, sem sair do quadro (que não ocupa a janela toda dentro de um hospedeiro). */
+  function menuPosition(button: HTMLElement, width: number): { left: number; top: number } {
+    const r = button.getBoundingClientRect();
+    const box = root?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, 0);
+    return { left: Math.max(8, Math.min(r.left - box.left, box.width - width)), top: r.bottom - box.top + 8 };
+  }
+
   function toggleDiagramMenu(e: MouseEvent): void {
     if (diagramMenu) {
       diagramMenu = null;
       return;
     }
     commitText();
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    diagramMenu = { left: Math.max(8, Math.min(r.left, window.innerWidth - 268)), top: r.bottom + 8 };
+    diagramMenu = menuPosition(e.currentTarget as HTMLElement, 268);
   }
 
   function openDiagram(title: string, code: string, language: 'plain' | 'mermaid' = 'mermaid'): void {
@@ -124,14 +145,39 @@
     requestDraw();
   }
 
+  function startMindMap(): void {
+    if (!editor) return;
+    commitText();
+    tool = 'select';
+    editor.addMindMap(center(), measure);
+    showToast('Tab cria um ramo · Enter cria um irmão', 5000);
+  }
+
+  function insertFromLibrary(shapes: DiagramShape[]): void {
+    if (!editor) return;
+    commitText();
+    editor.insertDiagram(shapes, center(), viewport(), measure, 0.5, true);
+    tool = 'select';
+  }
+
+  /** Quanto o miolo é mais claro que a tinta: o texto por cima continua legível. */
+  const FILL_TINT = 0.75;
+
+  function toggleFill(): void {
+    editor?.setSelectionFill(selectionFill === 'filled' ? null : tint(color, FILL_TINT));
+  }
+
+  function syncFill(): void {
+    selectionFill = !editor?.canFillSelection ? 'none' : editor.selectionFill ? 'filled' : 'empty';
+  }
+
   function toggleBackgroundMenu(e: MouseEvent): void {
     if (backgroundMenu) {
       backgroundMenu = null;
       return;
     }
     commitText();
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    backgroundMenu = { left: Math.max(8, Math.min(r.left, window.innerWidth - 188)), top: r.bottom + 8 };
+    backgroundMenu = menuPosition(e.currentTarget as HTMLElement, 188);
   }
 
   function chooseBackground(next: string): void {
@@ -145,7 +191,7 @@
   }
 
   function onWindowPointerDown(e: PointerEvent): void {
-    const target = e.target as Element | null;
+    const target = targetOf(e);
     if (diagramMenu && !target?.closest('.diagram-menu, .diagram-button')) diagramMenu = null;
     if (backgroundMenu && !target?.closest('.background-menu, .background-button')) backgroundMenu = null;
   }
@@ -206,7 +252,7 @@
   // --- Google Drive ------------------------------------------------------
 
   function startDrive(): void {
-    if (!googleClientId || !editor) return;
+    if (!googleClientId || !driveAvailable || !editor) return;
     const auth = new RedirectAuth(googleClientId);
     // Se a página acabou de voltar do Google, guarda o acesso (ou mostra o erro).
     const back = auth.completeRedirect();
@@ -264,13 +310,20 @@
 
   // --- Copiar, recortar e colar -----------------------------------------
 
-  const isTyping = (e: Event): boolean => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+  /** Alvo de verdade do evento: visto de fora de um Shadow DOM, `e.target` seria só a casca. */
+  const targetOf = (e: Event): Element | null => (e.composedPath()[0] ?? e.target) as Element | null;
+
+  // Pelo nome, e não por `instanceof`: em outra janela do hospedeiro as classes são outras.
+  const isTyping = (e: Event): boolean => ['INPUT', 'TEXTAREA'].includes(targetOf(e)?.tagName ?? '');
+
+  /** Evento de outra parte do hospedeiro, ou de um campo de texto: não é com o quadro. */
+  const notOurs = (e: Event): boolean => isTyping(e) || (host !== undefined && !host.accepts(e));
 
   /** Marca que o evento `copy` gravou o conteúdo (ver `copyByKey`). */
   let copiedByEvent = false;
 
   function onCopy(e: ClipboardEvent): void {
-    if (isTyping(e) || !hasSelection() || !e.clipboardData || !editor) return;
+    if (notOurs(e) || !hasSelection() || !e.clipboardData || !editor) return;
     const json = editor.copySelection();
     if (!json) return;
     e.clipboardData.setData('text/plain', json);
@@ -279,7 +332,7 @@
   }
 
   function onCut(e: ClipboardEvent): void {
-    if (isTyping(e) || !hasSelection() || !e.clipboardData || !editor) return;
+    if (notOurs(e) || !hasSelection() || !e.clipboardData || !editor) return;
     const json = editor.cutSelection();
     if (!json) return;
     e.clipboardData.setData('text/plain', json);
@@ -291,7 +344,7 @@
    * qualquer outro texto vira um elemento de texto.
    */
   function onPaste(e: ClipboardEvent): void {
-    if (isTyping(e) || !editor) return;
+    if (notOurs(e) || !editor) return;
     const files = pickImageFiles(e.clipboardData?.files);
     if (files.length > 0) {
       e.preventDefault();
@@ -325,7 +378,7 @@
     if (!json) return false;
     copiedByEvent = false;
     try {
-      document.execCommand('copy');
+      (root?.ownerDocument ?? document).execCommand('copy');
     } catch {
       // Navegador sem o comando: segue para a API.
     }
@@ -357,10 +410,10 @@
     return (editor?.selectedIds.length ?? 0) > 0;
   }
 
-  function showToast(message: string): void {
+  function showToast(message: string, ms = 2000): void {
     toast = message;
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast = null), 2000);
+    toastTimer = setTimeout(() => (toast = null), ms);
   }
 
   /**
@@ -392,6 +445,7 @@
   function onDragOver(e: DragEvent): void {
     if (e.dataTransfer?.types.includes('Files')) {
       e.preventDefault();
+      e.stopPropagation();
       e.dataTransfer.dropEffect = 'copy';
     }
   }
@@ -400,6 +454,7 @@
     const files = pickImageFiles(e.dataTransfer?.files);
     if (files.length === 0) return;
     e.preventDefault();
+    e.stopPropagation();
     const rect = canvas?.getBoundingClientRect();
     void addImages(files, { x: e.clientX - (rect?.left ?? 0), y: e.clientY - (rect?.top ?? 0) });
   }
@@ -411,9 +466,9 @@
     const id = request.id;
     editing = {
       ...request,
-      value: id ? (editor.board.text(id) ?? '') : '',
+      value: id ? (editor.board.text(id) ?? editor.board.label(id) ?? '') : '',
       color: id ? (editor.board.strokeColor(id) ?? color) : color,
-      fontSize: id ? (editor.board.fontSize(id) ?? DEFAULT_FONT_SIZE) : editor.fontSize,
+      fontSize: id ? (editor.board.fontSize(id) ?? editor.board.labelFontSize(id) ?? LABEL_FONT_SIZE) : editor.fontSize,
     };
     requestDraw();
     // Espera o clique terminar: senão o navegador devolve o foco ao canvas e a caixa fecha na hora.
@@ -432,7 +487,17 @@
   }
 
   function onTextKeyDown(e: KeyboardEvent): void {
-    if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+    if (e.isComposing) return;
+    const idea = editing?.id !== undefined && (editor?.board.isMind(editing.id) ?? false);
+    if (idea && e.key === 'Tab' && !e.shiftKey) {
+      e.preventDefault();
+      commitText();
+      editor?.addIdea('child');
+      return;
+    }
+    // Ideias e textos de linha são curtos: Enter grava, e Shift+Enter quebra a linha.
+    const short = idea || editing?.centered;
+    if (e.key === 'Escape' || (short && e.key === 'Enter' && !e.shiftKey) || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
       e.preventDefault();
       commitText();
     }
@@ -444,8 +509,8 @@
     const size = measure(editing.value || ' ', editing.fontSize);
     const fontPx = editing.fontSize * camera.zoom;
     return {
-      left: at.x,
-      top: at.y,
+      left: editing.centered ? at.x - (size.width * camera.zoom + fontPx) / 2 : at.x,
+      top: editing.centered ? at.y - (size.height * camera.zoom) / 2 : at.y,
       width: size.width * camera.zoom + fontPx,
       height: size.height * camera.zoom,
       fontPx,
@@ -540,13 +605,14 @@
   };
 
   function onKeyDown(e: KeyboardEvent): void {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || diagram) return;
+    if (notOurs(e) || diagram) return;
     if ((diagramMenu || backgroundMenu) && e.key === 'Escape') {
       diagramMenu = null;
       backgroundMenu = null;
       return;
     }
     const mod = e.ctrlKey || e.metaKey;
+    const onButton = targetOf(e)?.matches('button:focus-visible') ?? false;
     if (e.code === 'Space') {
       e.preventDefault();
       spaceHeld = true;
@@ -579,9 +645,15 @@
       duplicateSelected();
     } else if (e.key === 'Escape') {
       editor?.select(null);
-    } else if (e.key === 'Enter' && editor?.selectedId && editor.board.kind(editor.selectedId) === 'text') {
+    } else if (onButton && (e.key === 'Enter' || e.key === 'Tab')) {
+      // Quem navega pelos botões com o teclado precisa dessas teclas.
+      return;
+    } else if (!mod && !e.shiftKey && e.key === 'Tab' && editor?.addIdea('child')) {
       e.preventDefault();
-      editor.doubleClick(...selectionCenter(editor.selectedId));
+    } else if (!mod && e.key === 'Enter' && (editor?.addIdea('sibling') || editor?.editSelected())) {
+      e.preventDefault();
+    } else if (e.key === 'F2' && editor?.editSelected()) {
+      e.preventDefault();
     } else if (mod && (e.key === '=' || e.key === '+')) {
       e.preventDefault();
       editor?.zoomBy(1.2, center());
@@ -597,14 +669,6 @@
     }
   }
 
-  /** Centro do elemento em coordenadas de tela (para reaproveitar o clique duplo pelo teclado). */
-  function selectionCenter(id: string): [number, number] {
-    const b = editor?.board.bounds(id);
-    if (!editor || !b) return [0, 0];
-    const at = worldToScreen(editor.camera, ((b[0] ?? 0) + (b[2] ?? 0)) / 2, ((b[1] ?? 0) + (b[3] ?? 0)) / 2);
-    return [at.x, at.y];
-  }
-
   function onKeyUp(e: KeyboardEvent): void {
     if (e.code === 'Space') {
       spaceHeld = false;
@@ -612,16 +676,69 @@
     }
   }
 
+  // --- Para o hospedeiro ---------------------------------------------------
+
+  /** Grava no quadro o texto que ainda está sendo digitado. */
+  export function commit(): void {
+    commitText();
+  }
+
+  /** O quadro em JSON, ou `null` se ainda não abriu. */
+  export function snapshot(): string | null {
+    return editor?.board.toJson() ?? null;
+  }
+
+  /**
+   * O arquivo mudou por fora. `merge` junta com o que está na tela (há mudança não gravada);
+   * `replace` passa a mostrar o arquivo. Lança erro se o conteúdo não puder ser lido.
+   */
+  export function applyExternal(json: string, mode: 'replace' | 'merge'): void {
+    if (!editor) return; // ainda carregando: `host.load()` já vai trazer o conteúdo novo
+    if (mode === 'merge') {
+      editor.mergeRemote(json);
+      return;
+    }
+    const board = openBoard(json);
+    editing = null;
+    renderer = new Renderer(() => requestDraw());
+    replacing = true;
+    try {
+      editor.replaceBoard(board);
+    } finally {
+      replacing = false;
+    }
+  }
+
+  /** Tecla entregue pelo hospedeiro. Se o quadro usou, chama `preventDefault`. */
+  export function handleKey(e: KeyboardEvent): void {
+    onKeyDown(e);
+  }
+
+  export function focus(): void {
+    root?.focus({ preventScroll: true });
+  }
+
+  const openBoard = (json: string) => (json.trim() === '' ? newBoard() : boardFromJson(json));
+
+  /** Agenda a gravação: no arquivo do hospedeiro ou neste navegador. */
+  function persist(): void {
+    if (replacing) return;
+    if (host) host.onChange();
+    else autosaver?.schedule();
+  }
+
   onMount(() => {
+    // A janela de verdade do quadro: o hospedeiro pode abrir abas em janelas separadas.
+    const win = root?.ownerDocument.defaultView ?? window;
     let disposed = false;
-    const store = new IndexedDbStore();
+    const store = host ? null : new IndexedDbStore();
 
     const resize = () => {
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       view.width = rect.width;
       view.height = rect.height;
-      view.dpr = window.devicePixelRatio || 1;
+      view.dpr = win.devicePixelRatio || 1;
       canvas.width = Math.round(rect.width * view.dpr);
       canvas.height = Math.round(rect.height * view.dpr);
       requestDraw();
@@ -643,6 +760,13 @@
       else void drive?.syncNow();
     };
     const syncDrive = () => void drive?.syncNow();
+    win.addEventListener('pointerdown', onWindowPointerDown);
+    // No hospedeiro as teclas chegam por `handleKey`, na ordem de prioridade dele.
+    if (!host) win.addEventListener('keydown', onKeyDown);
+    win.addEventListener('keyup', onKeyUp);
+    win.addEventListener('copy', onCopy);
+    win.addEventListener('cut', onCut);
+    win.addEventListener('paste', onPaste);
     window.addEventListener('focus', syncDrive);
     window.addEventListener('online', syncDrive);
     const stopGesture = (e: Event) => e.preventDefault();
@@ -651,10 +775,10 @@
     // Safari no iPad: sem isso, a pinça dá zoom na página em vez do canvas.
     document.addEventListener('gesturestart', stopGesture);
 
-    (async () => {
-      // A fonte precisa estar carregada antes de medir ou desenhar texto.
-      await Promise.all([loadCore(), document.fonts.load(fontString(DEFAULT_FONT_SIZE)).catch(() => [])]);
+    /** O desenho guardado neste navegador, ou um novo. */
+    const loadSaved = async () => {
       let board = newBoard();
+      if (!store) return board;
       try {
         // Cópia de emergência de um fechamento com mudança pendente vale mais que o IndexedDB.
         const rescued = emergencyBackup.read();
@@ -679,6 +803,24 @@
         notice = 'Este navegador não deixou salvar desenhos. O que você fizer agora não vai ficar guardado.';
         console.error(err);
       }
+      return board;
+    };
+
+    (async () => {
+      // A fonte precisa estar carregada antes de medir ou desenhar texto.
+      await Promise.all([loadCore(), document.fonts.load(fontString(DEFAULT_FONT_SIZE)).catch(() => [])]);
+      if (disposed) return;
+      let board: ReturnType<typeof newBoard>;
+      if (host) {
+        try {
+          board = openBoard(host.load());
+        } catch (err) {
+          host.onUnreadable(err);
+          return;
+        }
+      } else {
+        board = await loadSaved();
+      }
       if (disposed) {
         board.free();
         return;
@@ -686,8 +828,9 @@
       editor = new Editor(board, {
         onDocumentChange: () => {
           syncBackground();
+          syncFill();
           requestDraw();
-          autosaver?.schedule();
+          persist();
           canUndo = editor?.canUndo ?? false;
           canRedo = editor?.canRedo ?? false;
           drive?.localChange();
@@ -695,11 +838,12 @@
         onRemoteChange: () => {
           syncBackground();
           requestDraw();
-          autosaver?.schedule();
+          persist();
         },
         onViewChange: requestDraw,
         onSelectionChange: (ids) => {
           selectedCount = ids.length;
+          syncFill();
           requestDraw();
         },
         onTextRequest: openText,
@@ -707,7 +851,7 @@
       editor.tool = tool;
       editor.ink = { ...editor.ink, color };
       syncBackground();
-      autosaver = new Autosaver(store, () => editor?.board.toJson() ?? '', (s) => (status = s));
+      if (store) autosaver = new Autosaver(store, () => editor?.board.toJson() ?? '', (s) => (status = s));
       requestDraw();
       startDrive();
     })();
@@ -721,14 +865,26 @@
       window.removeEventListener('focus', syncDrive);
       window.removeEventListener('online', syncDrive);
       drive?.dispose();
+      win.removeEventListener('pointerdown', onWindowPointerDown);
+      win.removeEventListener('keydown', onKeyDown);
+      win.removeEventListener('keyup', onKeyUp);
+      win.removeEventListener('copy', onCopy);
+      win.removeEventListener('cut', onCut);
+      win.removeEventListener('paste', onPaste);
       flush();
+      if (host) {
+        // A página continua aberta: devolve a memória do quadro.
+        cancelAnimationFrame(frame);
+        editor?.board.free();
+        editor = null;
+      }
     };
   });
 </script>
 
-<svelte:window onpointerdown={onWindowPointerDown} onkeydown={onKeyDown} onkeyup={onKeyUp} oncopy={onCopy} oncut={onCut} onpaste={onPaste} />
-
-<main ondragover={onDragOver} ondrop={onDrop}>
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<!-- Focável só no hospedeiro, para clicar no quadro tirar o cursor da nota ao lado. -->
+<main bind:this={root} tabindex={host ? -1 : undefined} ondragover={onDragOver} ondrop={onDrop}>
   <canvas
     bind:this={canvas}
     class="tool-{tool}"
@@ -751,6 +907,7 @@
       bind:this={textarea}
       bind:value={editing.value}
       class="text-editor"
+      class:centered={editing.centered}
       aria-label="Texto"
       spellcheck="false"
       autocapitalize="sentences"
@@ -792,6 +949,19 @@
     >
       <Icon name="diagram" />
     </button>
+    <button class="tool" aria-label="Mapa mental" title="Mapa mental" onclick={startMindMap}>
+      <Icon name="mindmap" />
+    </button>
+    <button
+      class="tool"
+      class:active={libraryOpen}
+      aria-label="Bibliotecas"
+      aria-expanded={libraryOpen}
+      title="Bibliotecas do Excalidraw"
+      onclick={() => (libraryOpen = !libraryOpen)}
+    >
+      <Icon name="library" />
+    </button>
     <button class="tool" aria-label="Inserir imagem" title="Inserir imagem (ou cole com Ctrl+V)" onclick={() => fileInput?.click()}>
       <Icon name="image" />
     </button>
@@ -826,8 +996,22 @@
     >
       <span class="background-chip" style:--chip={background}></span>
     </button>
-    {#if selectedCount > 0}
-      <span class="divider" aria-hidden="true"></span>
+  </div>
+
+  {#if selectedCount > 0}
+    <div class="selection-bar" role="toolbar" aria-label="Seleção">
+      {#if selectionFill !== 'none'}
+        <button
+          class="tool"
+          class:active={selectionFill === 'filled'}
+          aria-pressed={selectionFill === 'filled'}
+          aria-label="Preencher"
+          title={selectionFill === 'filled' ? 'Tirar o preenchimento' : 'Preencher com a cor atual, mais clara'}
+          onclick={toggleFill}
+        >
+          <Icon name="fill" />
+        </button>
+      {/if}
       <button class="tool" aria-label="Copiar como PNG" title="Copiar como PNG — Shift+Alt+C" onclick={copySelectionAsPng}>
         <Icon name="copyImage" />
       </button>
@@ -837,8 +1021,8 @@
       <button class="tool danger" aria-label="Apagar seleção" title="Apagar — Delete" onclick={deleteSelected}>
         <Icon name="trash" />
       </button>
-    {/if}
-  </div>
+    </div>
+  {/if}
 
   <div class="zoom" aria-label="Zoom">
     <button title="Diminuir zoom — Ctrl −" onclick={() => editor?.zoomBy(1 / 1.2, center())}>
@@ -852,7 +1036,7 @@
     </button>
   </div>
 
-  {#if googleClientId}
+  {#if driveAvailable}
     <DriveMenu
       status={driveState}
       detail={driveDetail}
@@ -876,7 +1060,9 @@
     <p class="toast" role="status">{toast}</p>
   {/if}
 
-  <p class="status" class:error={status === 'error'} class:on-dark={isDark(background)} aria-live="polite">{statusText[status]}</p>
+  {#if !host}
+    <p class="status" class:error={status === 'error'} class:on-dark={isDark(background)} aria-live="polite">{statusText[status]}</p>
+  {/if}
 
   {#if diagramMenu}
     <div class="diagram-menu" role="menu" aria-label="Diagrama" style:left="{diagramMenu.left}px" style:top="{diagramMenu.top}px">
@@ -921,6 +1107,10 @@
     </div>
   {/if}
 
+  {#if libraryOpen}
+    <LibraryPanel onInsert={insertFromLibrary} onClose={() => (libraryOpen = false)} />
+  {/if}
+
   {#if diagram}
     <DiagramDialog title={diagram.title} initialCode={diagram.code} initialLanguage={diagram.language} onInsert={insertDiagram} onClose={() => (diagram = null)} />
   {/if}
@@ -935,6 +1125,7 @@
 
 <style>
   main {
+    outline: none;
     position: relative;
     width: 100%;
     height: 100%;
@@ -987,7 +1178,12 @@
     min-width: 1ch;
   }
 
+  .text-editor.centered {
+    text-align: center;
+  }
+
   .toolbar,
+  .selection-bar,
   .zoom,
   .history,
   .notice {
@@ -1008,6 +1204,14 @@
     transform: translateX(-50%);
     max-width: calc(100% - 24px);
     overflow-x: auto;
+  }
+
+  /* Separada da principal, que assim não muda de tamanho nem encosta no botão do Drive. */
+  .selection-bar {
+    top: calc(max(12px, env(safe-area-inset-top)) + 58px);
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px;
   }
 
   .tool,
@@ -1220,6 +1424,7 @@
   }
 
   .notice {
+    z-index: 7;
     top: 72px;
     left: 50%;
     transform: translateX(-50%);

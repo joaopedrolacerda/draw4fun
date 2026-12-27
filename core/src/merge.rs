@@ -81,6 +81,7 @@ mod tests {
             nonce,
             seed: 1,
             deleted: false,
+            mind: None,
             style: Style::default(),
             shape: Shape::Rectangle {
                 x,

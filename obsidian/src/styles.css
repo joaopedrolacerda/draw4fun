@@ -1,0 +1,15 @@
+/* Só o que precisa ficar fora do Shadow DOM: a fonte (`@font-face` não funciona dentro) e o encaixe na aba. */
+@import '../../web/node_modules/@fontsource/kalam/latin-400.css';
+
+.workspace-leaf-content[data-type='draw4fun'] .view-content {
+  padding: 0;
+  overflow: hidden;
+}
+
+.draw4fun-board {
+  height: 100%;
+}
+
+.draw4fun-error {
+  padding: 24px;
+}

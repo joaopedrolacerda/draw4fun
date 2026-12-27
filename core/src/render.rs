@@ -4,6 +4,7 @@
 //! pontos de controle levemente deslocados, o que dá a cara de traço feito à mão.
 //! O deslocamento vem da semente do elemento, então o desenho é sempre o mesmo.
 
+use crate::geometry::{Bounds, fill_polygon};
 use crate::model::{Element, Point, Shape};
 use crate::rng::Rng;
 
@@ -94,7 +95,7 @@ pub fn render(element: &Element) -> RenderPath {
             mode: PaintMode::Image,
             commands: Vec::new(),
         },
-        Shape::Arrow { points, head } => RenderPath {
+        Shape::Arrow { points, head, .. } => RenderPath {
             mode: PaintMode::Stroke,
             commands: arrow(&mut rng, points, *head, element.style.roughness),
         },
@@ -108,6 +109,71 @@ pub fn render(element: &Element) -> RenderPath {
             commands: figure(&mut rng, *x, *y, *width, *height, element.style.roughness),
         },
     }
+}
+
+/// Miolo do elemento, para pintar com `fill_color` antes do contorno.
+pub fn fill(element: &Element) -> Option<RenderPath> {
+    element.style.fill_color.as_ref()?;
+    let polygon = fill_polygon(element)?;
+    let mut commands: Vec<PathCmd> = polygon
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if i == 0 {
+                PathCmd::MoveTo(p[0], p[1])
+            } else {
+                PathCmd::LineTo(p[0], p[1])
+            }
+        })
+        .collect();
+    commands.push(PathCmd::Close);
+    Some(RenderPath {
+        mode: PaintMode::Fill,
+        commands,
+    })
+}
+
+/// Folga entre o texto da ideia central e a moldura dela.
+const MIND_FRAME_X: f64 = 16.0;
+const MIND_FRAME_Y: f64 = 10.0;
+/// Respiro entre o texto de um ramo e a linha que chega nele.
+const MIND_LINK_GAP: f64 = 8.0;
+
+/// Caixa rabiscada em volta da ideia central de um mapa mental.
+pub(crate) fn mind_frame(seed: u32, b: Bounds, roughness: f64) -> Vec<PathCmd> {
+    let mut rng = Rng::new(u64::from(seed));
+    let (x0, y0) = (b.min_x - MIND_FRAME_X, b.min_y - MIND_FRAME_Y);
+    let (x1, y1) = (b.max_x + MIND_FRAME_X, b.max_y + MIND_FRAME_Y);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    let mut out = Vec::with_capacity(16);
+    for i in 0..4 {
+        sketchy_line(
+            &mut rng,
+            corners[i],
+            corners[(i + 1) % 4],
+            roughness,
+            &mut out,
+        );
+    }
+    out
+}
+
+/// Curva da ideia mãe até o ramo, saindo do lado em que ele está.
+pub(crate) fn mind_link(parent: Bounds, central: bool, child: Bounds) -> Vec<PathCmd> {
+    let gap = if central { MIND_FRAME_X } else { MIND_LINK_GAP };
+    let middle = |b: &Bounds| (b.min_y + b.max_y) / 2.0;
+    let right = child.min_x + child.max_x >= parent.min_x + parent.max_x;
+    let (ax, bx) = if right {
+        (parent.max_x + gap, child.min_x - MIND_LINK_GAP)
+    } else {
+        (parent.min_x - gap, child.max_x + MIND_LINK_GAP)
+    };
+    let (ay, by) = (middle(&parent), middle(&child));
+    let mx = (ax + bx) / 2.0;
+    vec![
+        PathCmd::MoveTo(ax, ay),
+        PathCmd::CubicTo(mx, ay, mx, by, bx, by),
+    ]
 }
 
 /// Ângulo de cada aba da ponta da seta em relação à haste.
@@ -374,6 +440,7 @@ mod tests {
             nonce: 0,
             seed,
             deleted: false,
+            mind: None,
             style: Style {
                 roughness,
                 ..Style::default()
@@ -394,6 +461,7 @@ mod tests {
             nonce: 0,
             seed: 1,
             deleted: false,
+            mind: None,
             style: Style::default(),
             shape: Shape::Freehand { points },
         }
@@ -491,6 +559,7 @@ mod tests {
             nonce: 0,
             seed: 1,
             deleted: false,
+            mind: None,
             style: Style::default(),
             shape: Shape::Text {
                 x: 0.0,
@@ -513,6 +582,7 @@ mod tests {
             nonce: 0,
             seed: 4,
             deleted: false,
+            mind: None,
             style: Style {
                 roughness,
                 ..Style::default()
@@ -538,6 +608,7 @@ mod tests {
             Shape::Arrow {
                 points: vec![[0.0, 0.0], [100.0, 0.0]],
                 head: true,
+                label: None,
             },
             0.0,
         ));
@@ -556,6 +627,7 @@ mod tests {
             Shape::Arrow {
                 points: vec![[0.0, 0.0], [0.0, 50.0], [100.0, 50.0], [100.0, 50.0]],
                 head: true,
+                label: None,
             },
             0.0,
         ));
@@ -571,6 +643,7 @@ mod tests {
             Shape::Arrow {
                 points: vec![[0.0, 0.0], [50.0, 0.0], [50.0, 50.0]],
                 head: false,
+                label: None,
             },
             0.0,
         ));

@@ -1,0 +1,9 @@
+{
+  "id": "draw4fun",
+  "name": "draw4fun",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Quadro branco com traço de esboço, salvo no vault.",
+  "author": "João Pedro Lacerda",
+  "isDesktopOnly": true
+}

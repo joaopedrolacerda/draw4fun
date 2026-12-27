@@ -6,7 +6,7 @@ import type { Board } from './core';
 import { type Camera, type Vec, initialCamera, panBy, screenToWorld, worldToScreen, zoomAt } from './camera';
 import { HANDLES, type Handle, type Rect, containsRect, corner, cursorFor, elementRect, groupFrame, groupRect, opposite, rectFrom } from './selection';
 import { type LoadedImage, placeImage } from './images';
-import { DEFAULT_FONT_SIZE, type TextSize } from './text';
+import { DEFAULT_FONT_SIZE, LINE_HEIGHT, type TextSize } from './text';
 import { type DiagramShape, layerOrder, shapesBounds, transformShape } from './diagramShapes';
 
 export type Tool = 'select' | 'hand' | 'rectangle' | 'arrow' | 'figure' | 'pencil' | 'text' | 'eraser';
@@ -30,13 +30,22 @@ export interface Ink {
   roughness: number;
 }
 
-/** Pedido para abrir a caixa de texto: novo texto em `world`, ou edição do texto `id`. */
+/** Pedido para abrir a caixa de texto: novo texto em `world`, ou edição do texto (ou do texto da linha) `id`. */
 export interface TextRequest {
   world: Vec;
   id?: string;
+  /** `world` é o centro do texto (o de uma linha), e não o canto. */
+  centered?: boolean;
 }
 
+export type MeasureText = (text: string, fontSize: number) => TextSize;
+
 export const INK_COLORS = ['#1f2933', '#c2410c', '#1d4ed8', '#15803d'] as const;
+
+/** Tamanho da letra no meio de uma linha e nas ideias de um mapa mental. */
+export const LABEL_FONT_SIZE = 20;
+const CENTRAL_FONT_SIZE = 28;
+const CENTRAL_TEXT = 'Ideia central';
 
 /** Formas menores que isso (em pixels de tela) foram um clique sem querer e são descartadas. */
 const MIN_SHAPE_SIZE = 3;
@@ -369,8 +378,10 @@ export class Editor {
     shapes: readonly DiagramShape[],
     centerScreen: Vec,
     viewport: { width: number; height: number },
-    measure: (text: string, fontSize: number) => TextSize,
+    measure: MeasureText,
     fraction = 0.8,
+    /** Mantém a ordem recebida (biblioteca), em vez de pôr caixas atrás e textos na frente. */
+    keepOrder = false,
   ): string[] {
     const bounds = shapesBounds(shapes, (t) => measure(t.text, t.fontSize));
     if (!bounds) return [];
@@ -379,10 +390,10 @@ export class Editor {
     const scale = Math.min(1, (viewport.width * fraction) / this.camera.zoom / width, (viewport.height * fraction) / this.camera.zoom / height);
     const c = screenToWorld(this.camera, centerScreen.x, centerScreen.y);
     const offset: [number, number] = [c.x - (width * scale) / 2, c.y - (height * scale) / 2];
-    const { color, width: stroke, roughness } = this.ink;
     const ids: string[] = [];
-    for (const raw of layerOrder(shapes)) {
+    for (const raw of keepOrder ? shapes : layerOrder(shapes)) {
       const s = transformShape(raw, [bounds.minX, bounds.minY], scale, offset);
+      const { color, width: stroke, roughness } = s.style ?? this.ink;
       if (s.kind === 'rect') {
         ids.push(this.board.addRectangle(s.x, s.y, s.width, s.height, color, stroke, roughness));
       } else if (s.kind === 'line') {
@@ -391,6 +402,8 @@ export class Editor {
         const size = measure(s.text, s.fontSize);
         ids.push(this.board.addText(s.cx - size.width / 2, s.cy - size.height / 2, s.text, s.fontSize, size.width, size.height, color));
       }
+      const id = ids.at(-1);
+      if (id && s.style?.fill) this.board.setFill(id, s.style.fill);
     }
     return this.afterInsert(ids);
   }
@@ -419,6 +432,16 @@ export class Editor {
    */
   commitText(request: TextRequest, value: string, size: TextSize): string | null {
     const empty = value.trim().length === 0;
+    if (request.id && this.board.kind(request.id) === 'arrow') {
+      const { id } = request;
+      if (value !== (this.board.label(id) ?? '')) {
+        this.board.setLabel(id, value, this.board.labelFontSize(id) ?? LABEL_FONT_SIZE, size.width, size.height);
+        this.board.endStep();
+        this.events.onDocumentChange?.();
+      }
+      return id;
+    }
+    if (request.id && this.board.isMind(request.id)) return this.commitIdea(request.id, empty ? null : value, size);
     if (request.id) {
       if (empty) {
         this.board.remove(request.id);
@@ -449,12 +472,99 @@ export class Editor {
     return id;
   }
 
-  /** Clique duplo: edita o texto sob o cursor; na seleção, em lugar vazio, começa um texto novo. */
+  /** Grava o texto de uma ideia e a deixa selecionada, para continuar o mapa pelo teclado. */
+  private commitIdea(id: string, value: string | null, size: TextSize): string | null {
+    let kept: string | null = id;
+    if (value !== null) {
+      if (value !== this.board.text(id)) this.board.setText(id, value, size.width, size.height);
+    } else if (this.board.text(id) === '' || !this.board.mindHasChildren(id)) {
+      // Ideia nova deixada em branco, ou esvaziada: some. Com ramos, o texto antigo fica.
+      const parent = this.board.mindParent(id);
+      this.board.remove(id);
+      kept = null;
+      this.select(parent ?? null);
+    }
+    if (kept) this.select(kept);
+    this.board.endStep();
+    this.events.onDocumentChange?.();
+    return kept;
+  }
+
+  /** Começa um mapa mental com a ideia central em `centerScreen`, já aberta para escrever. */
+  addMindMap(centerScreen: Vec, measure: MeasureText): string {
+    const c = screenToWorld(this.camera, centerScreen.x, centerScreen.y);
+    const { width, height } = measure(CENTRAL_TEXT, CENTRAL_FONT_SIZE);
+    const [x, y] = [c.x - width / 2, c.y - height / 2];
+    const { color, width: stroke, roughness } = this.ink;
+    const id = this.board.addMindNode(undefined, undefined, CENTRAL_TEXT, CENTRAL_FONT_SIZE, width, height, x, y, color, stroke, roughness);
+    return this.openNewIdea(id);
+  }
+
+  /**
+   * Cria um ramo da ideia selecionada, ou uma irmã logo abaixo dela (a central não tem irmã:
+   * ganha um ramo), e abre para escrever. `false` se não há uma ideia selecionada.
+   */
+  addIdea(kind: 'child' | 'sibling'): boolean {
+    const from = this.selectedId;
+    if (!from || !this.board.isMind(from)) return false;
+    const parent = kind === 'sibling' ? this.board.mindParent(from) : undefined;
+    const color = this.board.strokeColor(from) ?? this.ink.color;
+    const { width, roughness } = this.ink;
+    this.openNewIdea(
+      this.board.addMindNode(parent ?? from, parent ? from : undefined, '', LABEL_FONT_SIZE, LABEL_FONT_SIZE * 2, LABEL_FONT_SIZE * LINE_HEIGHT, 0, 0, color, width, roughness),
+    );
+    return true;
+  }
+
+  /** O passo do desfazer só fecha quando o texto for gravado: criar e escrever é um passo só. */
+  private openNewIdea(id: string): string {
+    this.currentTool = 'select';
+    this.select(id);
+    this.events.onDocumentChange?.();
+    this.requestTextEdit(id);
+    return id;
+  }
+
+  /** Abre o texto do único selecionado: texto, ideia ou linha. `false` se não há o que editar. */
+  editSelected(): boolean {
+    const id = this.selectedId;
+    const kind = id && this.board.kind(id);
+    if (!id || (kind !== 'text' && kind !== 'arrow')) return false;
+    this.requestTextEdit(id);
+    return true;
+  }
+
+  /** Algum selecionado tem miolo para pintar. */
+  get canFillSelection(): boolean {
+    return this.selection.some((id) => this.board.canFill(id));
+  }
+
+  /** Cor do miolo do primeiro selecionado que tem um. */
+  get selectionFill(): string | null {
+    return this.selection.map((id) => this.board.fillColor(id)).find((c) => c !== undefined) ?? null;
+  }
+
+  /** Pinta o miolo dos selecionados (`null` tira), num passo só. `false` se nada mudou. */
+  setSelectionFill(color: string | null): boolean {
+    let changed = false;
+    for (const id of this.selection) changed = this.board.setFill(id, color ?? undefined) || changed;
+    if (!changed) return false;
+    this.board.endStep();
+    this.events.onDocumentChange?.();
+    return true;
+  }
+
+  /** Clique duplo: edita o texto sob o cursor; na seleção, escreve na linha sob ele ou, no vazio, começa um texto. */
   doubleClick(sx: number, sy: number): void {
     const id = this.textAt(sx, sy);
     if (id) {
       this.requestTextEdit(id);
     } else if (this.currentTool === 'select') {
+      const hit = this.hitAt(screenToWorld(this.camera, sx, sy), 'mouse');
+      if (hit && this.board.kind(hit) === 'arrow') {
+        this.requestTextEdit(hit);
+        return;
+      }
       this.events.onTextRequest?.({ world: screenToWorld(this.camera, sx, sy) });
     }
   }
@@ -603,7 +713,7 @@ export class Editor {
           g.dragging = true;
         }
         const w = screenToWorld(this.camera, p.x, p.y);
-        for (const id of g.ids) this.board.translate(id, w.x - g.last.x, w.y - g.last.y);
+        this.board.translateMany(g.ids, w.x - g.last.x, w.y - g.last.y);
         g.last = w;
         this.events.onDocumentChange?.();
         return;
@@ -743,6 +853,11 @@ export class Editor {
   }
 
   private requestTextEdit(id: string): void {
+    const middle = this.board.lineMiddle(id);
+    if (middle) {
+      this.events.onTextRequest?.({ id, world: { x: middle[0] ?? 0, y: middle[1] ?? 0 }, centered: true });
+      return;
+    }
     const b = this.board.bounds(id);
     this.events.onTextRequest?.({ id, world: { x: b?.[0] ?? 0, y: b?.[1] ?? 0 } });
   }

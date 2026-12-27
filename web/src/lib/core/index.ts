@@ -6,9 +6,12 @@ export { Board, isClipboard, schemaVersion };
 
 let ready: Promise<void> | null = null;
 
-/** Carrega o `.wasm` uma vez só. Chame antes de criar um `Board`. */
-export function loadCore(): Promise<void> {
-  ready ??= init().then(() => undefined);
+/**
+ * Carrega o `.wasm` uma vez só. Chame antes de criar um `Board`. Sem `bytes`, baixa o arquivo
+ * do site; o plugin do Obsidian passa os bytes, que vão embutidos no próprio `main.js`.
+ */
+export function loadCore(bytes?: Uint8Array<ArrayBuffer>): Promise<void> {
+  ready ??= (bytes ? init({ module_or_path: bytes }) : init()).then(() => undefined);
   return ready;
 }
 

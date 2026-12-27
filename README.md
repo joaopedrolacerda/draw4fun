@@ -19,6 +19,27 @@ selecionado, para mover junto, e num passo só do desfazer. A opção "Imagem" p
 imagem só, igual à prévia. Na conversão, linhas tracejadas viram contínuas e os símbolos de ponta
 que não são seta (losango das classes, "pé de galinha" do ER) viram linha simples.
 
+## Plugin do Obsidian
+Abre e edita quadros `.draw4fun` numa aba do Obsidian (só no computador). O arquivo fica no vault,
+no mesmo formato do site, e não usa o Google Drive.
+
+```bash
+cd web && npm install && cd ../obsidian && npm install && npm run build
+mkdir -p /caminho/do/vault/.obsidian/plugins/draw4fun
+cp dist/* /caminho/do/vault/.obsidian/plugins/draw4fun/
+```
+
+No Obsidian: **Configurações → Plugins da comunidade**, permita plugins da comunidade e ative o **draw4fun**.
+Para criar um quadro, use o ícone de lápis na lateral, o comando "Novo quadro" ou o botão direito numa pasta.
+
+## Mapa mental, texto na linha e bibliotecas
+- **Mapa mental:** o botão na barra cria a ideia central. Tab cria um ramo, Enter um irmão, clique duplo ou F2
+  edita. Os ramos se arrumam sozinhos e acompanham a ideia ao arrastar, copiar ou apagar.
+- **Texto na linha:** com a ferramenta de seleção, clique duplo numa linha ou seta.
+- **Bibliotecas do Excalidraw:** o botão de livro importa arquivos `.excalidrawlib` ou busca no
+  [catálogo público](https://libraries.excalidraw.com). Clique num desenho para colocá-lo no quadro.
+  As bibliotecas ficam guardadas em cada aparelho.
+
 ## Deploy (Railway)
 O `Dockerfile` da raiz gera a imagem de produção em três etapas: compila o núcleo para WASM
 (Rust + wasm-pack), gera o site com o Vite e serve os arquivos estáticos com o Caddy na

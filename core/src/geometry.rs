@@ -110,6 +110,77 @@ pub fn bounds(element: &Element) -> Option<Bounds> {
     }
 }
 
+/// Folga em volta do texto de uma linha, onde ela fica interrompida.
+const LABEL_PADDING: f64 = 4.0;
+
+/// Ponto na metade do comprimento da linha.
+pub fn midpoint(points: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let length = |w: &[[f64; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    let mut left = points.windows(2).map(length).sum::<f64>() / 2.0;
+    for w in points.windows(2) {
+        let len = length(w);
+        if len > 0.0 && left <= len {
+            let t = left / len;
+            return Some([
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                w[0][1] + (w[1][1] - w[0][1]) * t,
+            ]);
+        }
+        left -= len;
+    }
+    points.first().copied()
+}
+
+/// Área do texto de uma linha, com a folga.
+pub fn label_bounds(element: &Element) -> Option<Bounds> {
+    let Shape::Arrow {
+        points,
+        label: Some(label),
+        ..
+    } = &element.shape
+    else {
+        return None;
+    };
+    let [x, y] = midpoint(points)?;
+    let (w, h) = (label.width / 2.0, label.height / 2.0);
+    Some(Bounds::from_corners(x - w, y - h, x + w, y + h).expanded(LABEL_PADDING))
+}
+
+/// Contorno do miolo, nas formas que têm um: retângulo e linha sem ponta com três pontos ou mais.
+pub fn fill_polygon(element: &Element) -> Option<Vec<[f64; 2]>> {
+    match &element.shape {
+        Shape::Rectangle { .. } => {
+            let b = bounds(element)?;
+            Some(vec![
+                [b.min_x, b.min_y],
+                [b.max_x, b.min_y],
+                [b.max_x, b.max_y],
+                [b.min_x, b.max_y],
+            ])
+        }
+        Shape::Arrow {
+            points,
+            head: false,
+            ..
+        } if points.len() >= 3 => Some(points.clone()),
+        _ => None,
+    }
+}
+
+/// O ponto está dentro do polígono (regra par-ímpar).
+fn inside_polygon(polygon: &[[f64; 2]], x: f64, y: f64) -> bool {
+    let mut inside = false;
+    let mut prev = polygon.len().wrapping_sub(1);
+    for (i, &[ax, ay]) in polygon.iter().enumerate() {
+        let [bx, by] = polygon[prev];
+        if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax {
+            inside = !inside;
+        }
+        prev = i;
+    }
+    inside
+}
+
 /// Distância do ponto `(px, py)` ao segmento `a`–`b`.
 pub fn distance_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     let (dx, dy) = (bx - ax, by - ay);
@@ -128,12 +199,20 @@ pub fn distance_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64)
 /// Formas sem preenchimento só respondem no traço, como num quadro de verdade:
 /// clicar no meio de um retângulo vazio não pega o retângulo.
 pub fn hit(element: &Element, x: f64, y: f64, tolerance: f64) -> bool {
+    if label_bounds(element).is_some_and(|b| b.contains(x, y)) {
+        return true;
+    }
     let slack = tolerance + element.style.stroke_width / 2.0;
     let Some(b) = bounds(element) else {
         return false;
     };
     if !b.expanded(slack).contains(x, y) {
         return false;
+    }
+    if element.style.fill_color.is_some()
+        && fill_polygon(element).is_some_and(|p| inside_polygon(&p, x, y))
+    {
+        return true;
     }
     match &element.shape {
         Shape::Rectangle { .. } => {
@@ -183,6 +262,7 @@ mod tests {
             nonce: 0,
             seed: 1,
             deleted: false,
+            mind: None,
             style: Style::default(),
             shape,
         }
@@ -261,6 +341,7 @@ mod tests {
         let e = element(Shape::Arrow {
             points: vec![[100.0, 0.0], [0.0, 100.0]],
             head: true,
+            label: None,
         });
         assert_eq!(
             bounds(&e),
@@ -275,6 +356,7 @@ mod tests {
         let e = element(Shape::Arrow {
             points: vec![[0.0, 0.0], [0.0, 50.0], [100.0, 50.0]],
             head: true,
+            label: None,
         });
         assert_eq!(
             bounds(&e),

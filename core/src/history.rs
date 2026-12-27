@@ -126,6 +126,7 @@ impl Board {
             Some(s) => {
                 el.shape = s.shape.clone();
                 el.style = s.style.clone();
+                el.mind = s.mind.clone();
                 el.deleted = s.deleted;
             }
             None => el.deleted = true,

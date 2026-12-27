@@ -5,7 +5,7 @@
 //! colar saber que veio daqui (e não é um texto qualquer). Cópias feitas quando o app se
 //! chamava Rabisco (`"rabisco/clipboard"`) continuam sendo aceitas.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,9 @@ fn union(elements: &[Element]) -> Option<Bounds> {
 
 impl Board {
     /// Copia os elementos visíveis com esses ids, na ordem de desenho, com as imagens que usam.
+    /// Uma ideia de mapa mental vai com os ramos dela.
     pub fn copy(&self, ids: &[String]) -> Result<String, CoreError> {
+        let ids = self.with_branches(ids);
         let elements: Vec<Element> = self
             .doc
             .visible()
@@ -116,9 +118,24 @@ impl Board {
         for (k, v) in clip.files {
             self.doc.files.entry(k).or_insert(v);
         }
+        let new_ids: HashMap<String, String> = clip
+            .elements
+            .iter()
+            .map(|e| (e.id.clone(), self.new_id()))
+            .collect();
         let mut ids = Vec::with_capacity(clip.elements.len());
         for mut el in clip.elements {
-            el.id = self.new_id();
+            el.id = new_ids
+                .get(&el.id)
+                .cloned()
+                .unwrap_or_else(|| self.new_id());
+            if let Some(mind) = &mut el.mind {
+                // Mãe fora da cópia: a ideia vira a central de um mapa novo.
+                mind.parent = mind.parent.take().and_then(|p| new_ids.get(&p).cloned());
+                if mind.parent.is_none() {
+                    (mind.dx, mind.dy) = (0.0, 0.0);
+                }
+            }
             el.version = 1;
             el.nonce = self.rng.next_u32();
             el.deleted = false;

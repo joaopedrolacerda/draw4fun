@@ -10,6 +10,7 @@ Interface e textos em português do Brasil.
 | `core/` | Crate Rust `draw4fun-core`: modelo do documento, geometria, traço de esboço, JSON e merge. Sem dependência de plataforma. |
 | `core-wasm/` | Ponte wasm-bindgen para a web. Só traduz tipos; regra nenhuma aqui. |
 | `web/` | Site: Vite + Svelte 5 + TypeScript. O canvas usa Canvas 2D. |
+| `obsidian/` | Plugin do Obsidian (só desktop): monta o `App.svelte` da web numa aba e salva em arquivos `.draw4fun` do vault. |
 | `fixtures/` | JSON de exemplo lido pelos testes do Rust e do TS. |
 
 Ordem do projeto: web primeiro, com login Google e sincronização no Drive; depois o app Swift
@@ -35,6 +36,12 @@ Ordem do projeto: web primeiro, com login Google e sincronização no Drive; dep
   - Texto simples (`web/src/lib/plainDiagram.ts`, sem IA, só regras fixas): `plainToMermaid` traduz passos em português para Mermaid antes de desenhar. Um passo por linha, ligado ao de cima; termina em `?` (ou `se ...` com respostas) é decisão, com respostas recuadas embaixo (`sim: Assar`) que se juntam no próximo passo sem recuo; só `sim` (ou só `não`) deixa o outro caminho seguir direto; mesmo texto é o mesmo passo; `volta para X` liga e encerra o caminho; `fim` encerra; `A -> B` liga em fila; `direção: horizontal`. Se toda linha é `Quem -> Para quem: mensagem`, vira sequência (`-->` é resposta). A janela alterna entre "Texto simples" e "Mermaid" (passar para Mermaid leva o código traduzido; voltar recupera o texto). No texto simples, Tab recua e Enter mantém o recuo (e recua depois de uma pergunta).
 - `Arrow` tem `head` (padrão `true`, só gravado quando é `false`): sem ponta é uma linha por vários pontos. No WASM, `addPolyline([x0, y0, ...], head, ...)`.
 - O app se chamava Rabisco. Dados com os nomes antigos continuam valendo e são migrados sozinhos: chaves `rabisco:*` do navegador e o banco `rabisco` do IndexedDB (ao abrir a página), a pasta "Rabisco" e o arquivo "Meu quadro.rabisco" com a marca `rabisco=board` no Drive (renomeados na primeira sincronização, mesmo id e conteúdo), e cópias `"rabisco/clipboard"` na área de transferência. Não tire esse suporte sem um motivo: há quadros salvos com os nomes antigos.
+- Texto na linha: clique duplo (ferramenta de seleção) ou Enter numa linha/seta. Fica em `label` na própria `Arrow` (texto e medida); a posição é a metade do comprimento (`geometry::midpoint`), calculada, nunca guardada. O renderer corta a linha na área do texto (`labelBounds`).
+- Preenchimento: `style.fillColor`, só em forma com miolo (`geometry::fill_polygon`: retângulo e linha sem ponta com 3 pontos ou mais). Preenchida, a forma responde ao clique no miolo.
+- Mapa mental (`core/src/mind.rs`): ideia é um `text` com `mind {parent, order, dx, dy}`. A linha entre ideias não é elemento: `mindPath` calcula na hora (não guarde em cache pela versão, depende da mãe). `arrange` rearruma o mapa depois de criar, escrever, redimensionar ou apagar, nunca no merge (geraria mudança nova a cada sincronização). Mover, copiar e apagar levam os ramos; para mover vários use `translateMany`, que não anda em dobro. Tab cria ramo, Enter irmão, F2 ou clique duplo edita.
+- Bibliotecas do Excalidraw (`web/src/lib/library.ts`, painel em `LibraryPanel.svelte`): `.excalidrawlib` vira `DiagramShape` com `style` próprio e entra por `insertDiagram` com `keepOrder`. Ficam no IndexedDB do aparelho (`draw4fun-bibliotecas`), com o arquivo original, não no quadro. O catálogo (libraries.excalidraw.com) só é acessado quando a aba dele abre. Perdem-se: tracejado, hachura (vira cor clara), giro de texto e imagens.
+- `label`, `fillColor` e `mind` são campos opcionais: `schemaVersion` continua 1, e uma versão antiga abre o arquivo sem eles.
+- Plugin do Obsidian: o `App.svelte` recebe um `host` (`web/src/lib/host.ts`), que troca IndexedDB, Drive e status pelo arquivo do vault; sem `host`, é o site. O quadro fica num Shadow DOM (cores e base em `web/src/theme.css`, que serve aos dois), então nada de CSS global novo fora do `theme.css`, e alvo de evento se lê com `targetOf`, não `e.target`. As teclas chegam pelo `Scope` da aba (`handleKey`): se o quadro usa a tecla, chama `preventDefault`. O que gravar é decidido em `obsidian/src/boardFile.ts`: abrir sem mexer não regrava, arquivo ilegível nunca é sobrescrito, mudança de fora troca o quadro ou, com algo pendente, passa pelo merge do núcleo. WASM, fonte e Mermaid vão embutidos no `main.js`.
 - Elemento apagado não sai do arquivo (`deleted: true`), para o merge saber que foi apagado.
 - Merge por elemento: `version` maior vence, empate decide pelo `nonce` maior.
 - Rust sem `unwrap`/`expect` fora dos testes. TypeScript em modo estrito, com `noUncheckedIndexedAccess`.
@@ -49,6 +56,10 @@ Rust fica em `~/.cargo/bin` (`export PATH="$HOME/.cargo/bin:$PATH"` se faltar).
   - `npm run check`: svelte-check, precisa terminar com 0 erros.
   - `npm run dev`: gera o WASM e abre em http://localhost:5173.
   - `npm run build`: gera o WASM em release e o site em `web/dist/`.
+- Em `obsidian/` (precisa também do `npm install` em `web/`):
+  - `npm test` e `npm run check`, como na web.
+  - `npm run build`: gera `obsidian/dist/` (`main.js`, `styles.css`, `manifest.json`).
+  - `npm run test:e2e`: depois do build, roda o `main.js` no Chrome instalado, com a API do Obsidian imitada (`e2e/fakeObsidian.js`).
 - Produção: `Dockerfile` na raiz (Rust → WASM, Vite, Caddy servindo `web/dist` na porta `$PORT`), usado pelo Railway. Versões do wasm-pack e do wasm-bindgen-cli ficam fixas no Dockerfile; ao subir o `wasm-bindgen` no `Cargo.lock`, suba lá também.
 - O WASM gerado vai para `web/src/lib/core/pkg/`, fora do git. Ele sai de `scripts/build-wasm.sh`.
 

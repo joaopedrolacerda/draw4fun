@@ -56,6 +56,9 @@ pub struct Style {
     pub stroke_width: f64,
     /// Quanto o traço treme: 0 é uma linha reta, 1 é o padrão, 2 é bem rabiscado.
     pub roughness: f64,
+    /// Cor do miolo das formas fechadas. Sem ela, só o contorno.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<String>,
 }
 
 impl Default for Style {
@@ -64,8 +67,35 @@ impl Default for Style {
             stroke_color: "#1f2933".into(),
             stroke_width: 2.0,
             roughness: 1.0,
+            fill_color: None,
         }
     }
+}
+
+/// Texto no meio de uma linha. A posição sai dos pontos dela; a medida vem da plataforma.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Label {
+    pub text: String,
+    pub font_size: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Lugar de uma ideia num mapa mental (ver [`crate::mind`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mind {
+    /// Ideia mãe; sem ela, é a ideia central.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Ordem entre as irmãs, de cima para baixo.
+    #[serde(default)]
+    pub order: f64,
+    /// Quanto a pessoa arrastou a ideia em relação ao lugar automático.
+    #[serde(default)]
+    pub dx: f64,
+    #[serde(default)]
+    pub dy: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +140,8 @@ pub enum Shape {
         points: Vec<[f64; 2]>,
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         head: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<Label>,
     },
     /// Boneco de palitinho dentro da caixa: cabeça redonda em cima, braços e pernas.
     Figure {
@@ -173,6 +205,9 @@ pub struct Element {
     #[serde(default)]
     pub deleted: bool,
     pub style: Style,
+    /// Só nas ideias de um mapa mental.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mind: Option<Mind>,
     #[serde(flatten)]
     pub shape: Shape,
 }

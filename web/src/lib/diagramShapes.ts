@@ -7,10 +7,19 @@
 
 export type Pt = [number, number];
 
-export type DiagramShape =
+/** Visual próprio da forma (desenhos de biblioteca). Sem ele, vale a tinta atual. */
+export interface ShapeStyle {
+  color: string;
+  width: number;
+  roughness: number;
+  fill: string | null;
+}
+
+export type DiagramShape = { style?: ShapeStyle } & (
   | { kind: 'rect'; x: number; y: number; width: number; height: number }
   | { kind: 'line'; points: Pt[]; head: boolean }
-  | { kind: 'text'; text: string; cx: number; cy: number; fontSize: number };
+  | { kind: 'text'; text: string; cx: number; cy: number; fontSize: number }
+);
 
 export interface Box {
   minX: number;
@@ -101,13 +110,14 @@ export function shapesBounds(
 /** Leva a forma do espaço do SVG para o quadro: `world = (p - origin) * scale + offset`. */
 export function transformShape(s: DiagramShape, origin: Pt, scale: number, offset: Pt): DiagramShape {
   const map = (x: number, y: number): Pt => [(x - origin[0]) * scale + offset[0], (y - origin[1]) * scale + offset[1]];
+  const own = s.style ? { style: { ...s.style, width: s.style.width * scale } } : {};
   if (s.kind === 'rect') {
     const [x, y] = map(s.x, s.y);
-    return { kind: 'rect', x, y, width: s.width * scale, height: s.height * scale };
+    return { ...own, kind: 'rect', x, y, width: s.width * scale, height: s.height * scale };
   }
-  if (s.kind === 'line') return { kind: 'line', head: s.head, points: s.points.map(([x, y]) => map(x, y)) };
+  if (s.kind === 'line') return { ...own, kind: 'line', head: s.head, points: s.points.map(([x, y]) => map(x, y)) };
   const [cx, cy] = map(s.cx, s.cy);
-  return { kind: 'text', text: s.text, cx, cy, fontSize: s.fontSize * scale };
+  return { ...own, kind: 'text', text: s.text, cx, cy, fontSize: s.fontSize * scale };
 }
 
 /**

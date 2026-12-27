@@ -4,7 +4,7 @@ use crate::error::CoreError;
 use crate::geometry;
 use crate::history::History;
 use crate::merge::merge;
-use crate::model::{Document, Element, ImageFile, Point, Shape, Style};
+use crate::model::{Document, Element, ImageFile, Label, Point, Shape, Style};
 use crate::render::{RenderPath, render};
 use crate::rng::Rng;
 
@@ -161,7 +161,14 @@ impl Board {
         while points.len() < 2 {
             points.push(points.last().copied().unwrap_or([0.0, 0.0]));
         }
-        self.insert(style, Shape::Arrow { points, head })
+        self.insert(
+            style,
+            Shape::Arrow {
+                points,
+                head,
+                label: None,
+            },
+        )
     }
 
     /// Move a ponta da seta (o começo fica onde está).
@@ -306,14 +313,53 @@ impl Board {
         *text = new_text.to_owned();
         *width = new_width.max(0.0);
         *height = new_height.max(0.0);
+        self.touch(id)?;
+        self.arrange(id)
+    }
+
+    /// Escreve no meio de uma linha ou seta, com a medida da plataforma. Vazio tira o texto.
+    pub fn set_label(
+        &mut self,
+        id: &str,
+        text: &str,
+        font_size: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<(), CoreError> {
+        self.record(id);
+        let el = self.element_mut(id)?;
+        let Shape::Arrow { label, .. } = &mut el.shape else {
+            return Err(CoreError::WrongKind(id.into()));
+        };
+        *label = (!text.trim().is_empty()).then(|| Label {
+            text: text.to_owned(),
+            font_size,
+            width: width.max(0.0),
+            height: height.max(0.0),
+        });
         self.touch(id)
     }
 
-    /// Desloca o elemento, qualquer que seja o tipo.
-    pub fn translate(&mut self, id: &str, dx: f64, dy: f64) -> Result<(), CoreError> {
+    pub fn label_bounds(&self, id: &str) -> Option<geometry::Bounds> {
+        self.get(id).and_then(geometry::label_bounds)
+    }
+
+    /// Pinta o miolo, ou tira a cor com `None`. Devolve `false` sem mexer em nada quando já
+    /// está assim ou a forma não tem miolo (seta, traço livre, texto...).
+    pub fn set_fill(&mut self, id: &str, color: Option<&str>) -> Result<bool, CoreError> {
+        let el = self.get(id).ok_or_else(|| CoreError::NotFound(id.into()))?;
+        if el.style.fill_color.as_deref() == color || geometry::fill_polygon(el).is_none() {
+            return Ok(false);
+        }
         self.record(id);
-        self.element_mut(id)?.shape.translate(dx, dy);
-        self.touch(id)
+        self.element_mut(id)?.style.fill_color = color.map(str::to_owned);
+        self.touch(id)?;
+        Ok(true)
+    }
+
+    /// Desloca o elemento, qualquer que seja o tipo. Uma ideia de mapa mental leva os ramos.
+    pub fn translate(&mut self, id: &str, dx: f64, dy: f64) -> Result<(), CoreError> {
+        self.translate_many(&[id.to_owned()], dx, dy)
     }
 
     /// Redimensiona o elemento para caber em `to`, esticando a partir dos limites atuais.
@@ -391,7 +437,8 @@ impl Board {
                 *font_size = (*font_size * sy).max(MIN_FONT_SIZE);
             }
         }
-        self.touch(id)
+        self.touch(id)?;
+        self.arrange(id)
     }
 
     pub fn bounds(&self, id: &str) -> Option<geometry::Bounds> {
@@ -411,10 +458,15 @@ impl Board {
         Ok(true)
     }
 
+    /// Apaga o elemento; uma ideia de mapa mental leva os ramos, e as irmãs se rearrumam.
     pub fn delete(&mut self, id: &str) -> Result<(), CoreError> {
-        self.record(id);
-        self.element_mut(id)?.deleted = true;
-        self.touch(id)
+        let parent = self.mind_parent(id).map(str::to_owned);
+        for gone in self.with_branches(&[id]) {
+            self.record(&gone);
+            self.element_mut(&gone)?.deleted = true;
+            self.touch(&gone)?;
+        }
+        parent.map_or(Ok(()), |p| self.arrange(&p))
     }
 
     /// O elemento visível mais à frente que o ponto acerta.
@@ -448,6 +500,7 @@ impl Board {
             seed: self.rng.next_u32(),
             deleted: false,
             style,
+            mind: None,
             shape,
         };
         self.record_new(&id);
@@ -766,6 +819,7 @@ mod tests {
             Some(Shape::Arrow {
                 points: vec![[0.0, 0.0], [80.0, -40.0]],
                 head: true,
+                label: None,
             })
         );
         let r = board.add_rectangle(0.0, 0.0, 1.0, 1.0, Style::default());

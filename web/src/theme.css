@@ -1,0 +1,26 @@
+/* Cores e base dos controles. `:host` serve ao plugin do Obsidian, que monta o quadro num Shadow DOM. */
+:root,
+:host {
+  --paper: #fbfaf7;
+  --grid-dot: #dcd8cf;
+  --panel: #ffffff;
+  --panel-border: #e7e3da;
+  --text: #1f2933;
+  --muted: #6b7280;
+  --accent: #e8590c;
+  --accent-soft: #fdebd9;
+  --shadow: 0 1px 2px rgb(31 41 51 / 0.06), 0 6px 20px rgb(31 41 51 / 0.08);
+  --radius: 12px;
+  color-scheme: light;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}

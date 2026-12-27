@@ -4,7 +4,8 @@
 //! lado web (`web/src/lib/core/*.test.ts`), que carrega o `.wasm` gerado de verdade.
 
 use draw4fun_core::geometry::Bounds;
-use draw4fun_core::{Board as CoreBoard, CoreError, Document, Point, Shape, Style};
+use draw4fun_core::render::{PaintMode, RenderPath, fill};
+use draw4fun_core::{Board as CoreBoard, CoreError, Document, Label, Point, Shape, Style};
 use wasm_bindgen::prelude::*;
 
 fn js_err(e: CoreError) -> JsError {
@@ -20,7 +21,12 @@ fn style(stroke_color: String, stroke_width: f64, roughness: f64) -> Style {
         stroke_color,
         stroke_width,
         roughness,
+        fill_color: None,
     }
+}
+
+fn flat(b: Bounds) -> Vec<f64> {
+    vec![b.min_x, b.min_y, b.max_x, b.max_y]
 }
 
 /// Um desenho aberto. A semente vem em duas metades de 32 bits porque `u64` vira `BigInt`
@@ -253,6 +259,137 @@ impl Board {
         self.inner.translate(id, dx, dy).map_err(js_err)
     }
 
+    /// Desloca vários de uma vez: ideias de mapa mental levam os ramos, sem andar em dobro.
+    #[wasm_bindgen(js_name = translateMany)]
+    pub fn translate_many(&mut self, ids: Vec<String>, dx: f64, dy: f64) -> Result<(), JsError> {
+        self.inner.translate_many(&ids, dx, dy).map_err(js_err)
+    }
+
+    /// Escreve no meio de uma linha ou seta; vazio tira o texto.
+    #[wasm_bindgen(js_name = setLabel)]
+    pub fn set_label(
+        &mut self,
+        id: &str,
+        text: &str,
+        font_size: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<(), JsError> {
+        self.inner
+            .set_label(id, text, font_size, width, height)
+            .map_err(js_err)
+    }
+
+    /// Texto no meio da linha (`undefined` se não houver).
+    pub fn label(&self, id: &str) -> Option<String> {
+        self.label_of(id).map(|l| l.text.clone())
+    }
+
+    #[wasm_bindgen(js_name = labelFontSize)]
+    pub fn label_font_size(&self, id: &str) -> Option<f64> {
+        self.label_of(id).map(|l| l.font_size)
+    }
+
+    /// Área do texto da linha, com folga, como `[minX, minY, maxX, maxY]`.
+    #[wasm_bindgen(js_name = labelBounds)]
+    pub fn label_bounds(&self, id: &str) -> Option<Vec<f64>> {
+        self.inner.label_bounds(id).map(flat)
+    }
+
+    /// Metade do comprimento da linha, `[x, y]`: onde o texto dela fica.
+    #[wasm_bindgen(js_name = lineMiddle)]
+    pub fn line_middle(&self, id: &str) -> Option<Vec<f64>> {
+        match self.inner.get(id).map(|e| &e.shape) {
+            Some(Shape::Arrow { points, .. }) => {
+                draw4fun_core::geometry::midpoint(points).map(|p| p.to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    /// Pinta o miolo de uma forma fechada (`undefined` tira); `false` se nada mudou.
+    #[wasm_bindgen(js_name = setFill)]
+    pub fn set_fill(&mut self, id: &str, color: Option<String>) -> Result<bool, JsError> {
+        self.inner.set_fill(id, color.as_deref()).map_err(js_err)
+    }
+
+    /// A forma tem miolo que dê para preencher.
+    #[wasm_bindgen(js_name = canFill)]
+    pub fn can_fill(&self, id: &str) -> bool {
+        self.inner
+            .get(id)
+            .is_some_and(|e| draw4fun_core::geometry::fill_polygon(e).is_some())
+    }
+
+    #[wasm_bindgen(js_name = fillColor)]
+    pub fn fill_color(&self, id: &str) -> Option<String> {
+        self.inner.get(id).and_then(|e| e.style.fill_color.clone())
+    }
+
+    /// Caminho do miolo, no formato de `path` (`undefined` sem preenchimento).
+    #[wasm_bindgen(js_name = fillPath)]
+    pub fn fill_path(&self, id: &str) -> Option<Vec<f64>> {
+        self.inner.get(id).and_then(fill).map(|p| p.to_flat())
+    }
+
+    /// Cria uma ideia de mapa mental: central (sem `parent`) ou ramo, no fim ou depois de `after`.
+    #[wasm_bindgen(js_name = addMindNode)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_mind_node(
+        &mut self,
+        parent: Option<String>,
+        after: Option<String>,
+        text: &str,
+        font_size: f64,
+        width: f64,
+        height: f64,
+        x: f64,
+        y: f64,
+        color: String,
+        stroke_width: f64,
+        roughness: f64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .add_mind_node(
+                parent.as_deref(),
+                after.as_deref(),
+                text,
+                font_size,
+                [width, height],
+                [x, y],
+                style(color, stroke_width, roughness),
+            )
+            .map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = isMind)]
+    pub fn is_mind(&self, id: &str) -> bool {
+        self.inner.is_mind(id)
+    }
+
+    #[wasm_bindgen(js_name = mindParent)]
+    pub fn mind_parent(&self, id: &str) -> Option<String> {
+        self.inner.mind_parent(id).map(str::to_owned)
+    }
+
+    #[wasm_bindgen(js_name = mindHasChildren)]
+    pub fn mind_has_children(&self, id: &str) -> bool {
+        self.inner.mind_has_children(id)
+    }
+
+    /// Moldura da ideia central ou linha que vem da mãe, no formato de `path`. Muda quando a
+    /// mãe se move: não dá para guardar em cache pela versão da ideia.
+    #[wasm_bindgen(js_name = mindPath)]
+    pub fn mind_path(&self, id: &str) -> Option<Vec<f64>> {
+        self.inner.mind_path(id).map(|commands| {
+            RenderPath {
+                mode: PaintMode::Stroke,
+                commands,
+            }
+            .to_flat()
+        })
+    }
+
     /// Redimensiona o elemento para os limites dados (ver `Board::resize` no núcleo).
     pub fn resize(
         &mut self,
@@ -392,6 +529,15 @@ impl Board {
         let remote = Document::from_json(json).map_err(js_err)?;
         self.inner.merge_remote(&remote);
         Ok(())
+    }
+}
+
+impl Board {
+    fn label_of(&self, id: &str) -> Option<&Label> {
+        match self.inner.get(id).map(|e| &e.shape) {
+            Some(Shape::Arrow { label, .. }) => label.as_ref(),
+            _ => None,
+        }
     }
 }
 
