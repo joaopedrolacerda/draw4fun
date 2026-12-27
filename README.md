@@ -35,6 +35,8 @@ Para criar um quadro, use o ícone de lápis na lateral, o comando "Novo quadro"
 ## Mapa mental, texto na linha e bibliotecas
 - **Mapa mental:** o botão na barra cria a ideia central. Tab cria um ramo, Enter um irmão, clique duplo ou F2
   edita. Os ramos se arrumam sozinhos e acompanham a ideia ao arrastar, copiar ou apagar.
+- **Seta presa:** ao desenhar, a ponta gruda no quadrado (ou outra forma) destacado, e a seta o acompanha
+  depois. Segure Ctrl/Cmd para desenhar solta; arrastar só a seta também solta.
 - **Texto na linha:** com a ferramenta de seleção, clique duplo numa linha ou seta.
 - **Bibliotecas do Excalidraw:** o botão de livro importa arquivos `.excalidrawlib` ou busca no
   [catálogo público](https://libraries.excalidraw.com). Clique num desenho para colocá-lo no quadro.

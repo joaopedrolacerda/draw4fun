@@ -266,6 +266,7 @@ impl Board {
         for id in &all {
             let detached = self.mind_parent(id).is_some_and(|p| !moving.contains(p));
             self.record(id);
+            self.detach_if_alone(id, |other| moving.contains(other))?;
             let el = self.element_mut(id)?;
             el.shape.translate(dx, dy);
             if detached && let Some(mind) = &mut el.mind {
@@ -274,6 +275,6 @@ impl Board {
             }
             self.touch(id)?;
         }
-        Ok(())
+        self.follow(&all)
     }
 }

@@ -168,7 +168,7 @@ pub fn fill_polygon(element: &Element) -> Option<Vec<[f64; 2]>> {
 }
 
 /// O ponto está dentro do polígono (regra par-ímpar).
-fn inside_polygon(polygon: &[[f64; 2]], x: f64, y: f64) -> bool {
+pub(crate) fn inside_polygon(polygon: &[[f64; 2]], x: f64, y: f64) -> bool {
     let mut inside = false;
     let mut prev = polygon.len().wrapping_sub(1);
     for (i, &[ax, ay]) in polygon.iter().enumerate() {
@@ -342,6 +342,8 @@ mod tests {
             points: vec![[100.0, 0.0], [0.0, 100.0]],
             head: true,
             label: None,
+            start: None,
+            end: None,
         });
         assert_eq!(
             bounds(&e),
@@ -357,6 +359,8 @@ mod tests {
             points: vec![[0.0, 0.0], [0.0, 50.0], [100.0, 50.0]],
             head: true,
             label: None,
+            start: None,
+            end: None,
         });
         assert_eq!(
             bounds(&e),

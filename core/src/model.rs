@@ -82,6 +82,15 @@ pub struct Label {
     pub height: f64,
 }
 
+/// Forma a que uma ponta de seta está presa (ver [`crate::bind`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Binding {
+    pub id: String,
+    /// Para onde a seta aponta dentro da forma, em fração da largura e da altura dela.
+    pub x: f64,
+    pub y: f64,
+}
+
 /// Lugar de uma ideia num mapa mental (ver [`crate::mind`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mind {
@@ -142,6 +151,12 @@ pub enum Shape {
         head: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<Label>,
+        /// Forma a que o começo está preso.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Binding>,
+        /// Forma a que a ponta está presa.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Binding>,
     },
     /// Boneco de palitinho dentro da caixa: cabeça redonda em cima, braços e pernas.
     Figure {

@@ -147,7 +147,8 @@ impl Board {
             }
             _ => return Err(CoreError::WrongKind(id.into())),
         }
-        self.touch(id)
+        self.touch(id)?;
+        self.follow(&[id])
     }
 
     /// Seta passando pelos pontos, com a ponta no último (pelo menos dois pontos;
@@ -167,6 +168,8 @@ impl Board {
                 points,
                 head,
                 label: None,
+                start: None,
+                end: None,
             },
         )
     }
@@ -438,7 +441,8 @@ impl Board {
             }
         }
         self.touch(id)?;
-        self.arrange(id)
+        self.arrange(id)?;
+        self.follow(&[id])
     }
 
     pub fn bounds(&self, id: &str) -> Option<geometry::Bounds> {
@@ -820,6 +824,8 @@ mod tests {
                 points: vec![[0.0, 0.0], [80.0, -40.0]],
                 head: true,
                 label: None,
+                start: None,
+                end: None,
             })
         );
         let r = board.add_rectangle(0.0, 0.0, 1.0, 1.0, Style::default());

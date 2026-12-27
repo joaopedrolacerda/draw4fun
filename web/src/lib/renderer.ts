@@ -29,6 +29,8 @@ export interface DrawOptions {
   selectedIds?: readonly string[];
   /** Seleção por caixa em andamento, no mundo. */
   marquee?: Rect | null;
+  /** Formas em que a seta está grudando. */
+  bindTargets?: readonly string[];
   /** Elemento que não deve aparecer (o texto sendo editado na caixa de texto). */
   hiddenId?: string | null;
 }
@@ -66,6 +68,7 @@ export class Renderer {
 
     const selected = (options.selectedIds ?? []).filter((id) => id !== options.hiddenId);
     if (selected.length > 0) drawSelection(ctx, board, selected, camera.zoom);
+    for (const id of options.bindTargets ?? []) this.drawBindTarget(ctx, board, id, camera.zoom);
     if (options.marquee) drawMarquee(ctx, options.marquee, camera.zoom);
   }
 
@@ -114,6 +117,19 @@ export class Renderer {
     return new Promise((resolve, reject) =>
       canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('O navegador não gerou a imagem.'))), 'image/png'),
     );
+  }
+
+  /** Contorno da própria forma, largo e translúcido, na cor de destaque. */
+  private drawBindTarget(ctx: CanvasRenderingContext2D, board: Board, id: string, zoom: number): void {
+    const item = this.lookup(board, id);
+    if (!item) return;
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = accentOf(ctx);
+    ctx.lineWidth = item.width + 8 / zoom;
+    if (item.image) ctx.strokeRect(item.image.x, item.image.y, item.image.width, item.image.height);
+    else ctx.stroke(item.path);
+    ctx.restore();
   }
 
   private drawElements(

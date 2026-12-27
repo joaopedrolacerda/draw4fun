@@ -136,6 +136,15 @@ impl Board {
                     (mind.dx, mind.dy) = (0.0, 0.0);
                 }
             }
+            if let Shape::Arrow { start, end, .. } = &mut el.shape {
+                // Liga nas formas copiadas junto; sem elas, a seta fica solta.
+                for binding in [start, end] {
+                    *binding = binding.take().and_then(|mut b| {
+                        b.id = new_ids.get(&b.id)?.clone();
+                        Some(b)
+                    });
+                }
+            }
             el.version = 1;
             el.nonce = self.rng.next_u32();
             el.deleted = false;

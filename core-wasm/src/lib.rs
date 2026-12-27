@@ -152,6 +152,34 @@ impl Board {
         self.inner.set_arrow_end(id, x, y).map_err(js_err)
     }
 
+    /// Desenha a seta de `(x1, y1)` a `(x2, y2)`; com `tolerance`, as pontas grudam nas formas.
+    #[wasm_bindgen(js_name = dragArrow)]
+    pub fn drag_arrow(
+        &mut self,
+        id: &str,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        tolerance: Option<f64>,
+    ) -> Result<(), JsError> {
+        self.inner
+            .drag_arrow(id, [x1, y1], [x2, y2], tolerance)
+            .map_err(js_err)
+    }
+
+    /// Formas a que a seta está presa.
+    #[wasm_bindgen(js_name = arrowTargets)]
+    pub fn arrow_targets(&self, id: &str) -> Vec<String> {
+        self.inner.arrow_targets(id)
+    }
+
+    /// Forma em que uma seta grudaria neste ponto.
+    #[wasm_bindgen(js_name = bindTarget)]
+    pub fn bind_target(&self, x: f64, y: f64, tolerance: f64) -> Option<String> {
+        self.inner.bind_target(x, y, tolerance).map(str::to_owned)
+    }
+
     #[wasm_bindgen(js_name = addFigure)]
     #[allow(clippy::too_many_arguments)]
     pub fn add_figure(

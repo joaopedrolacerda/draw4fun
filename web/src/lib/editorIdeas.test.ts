@@ -178,3 +178,51 @@ describe('desenho de biblioteca', () => {
     expect(board.fillColor(ids[1]!)).toBeUndefined();
   });
 });
+
+describe('seta presa a uma forma', () => {
+  const drag = (from: [number, number], to: [number, number], mod = false) => {
+    editor.tool = 'arrow';
+    editor.pointerDown({ ...at(...from), mod });
+    editor.pointerMove({ ...at(...to), mod });
+  };
+
+  it('gruda nos quadrados, mostra os alvos ao arrastar e acompanha depois', () => {
+    const a = board.addRectangle(0, 0, 100, 100, '#000', 2, 1);
+    const b = board.addRectangle(300, 0, 100, 100, '#000', 2, 1);
+    drag([50, 50], [350, 50]);
+    expect(editor.bindTargets).toEqual([a, b]);
+    editor.pointerUp(at(350, 50));
+    expect(editor.bindTargets).toEqual([]);
+    const id = board.visibleIds().at(-1)!;
+    const before = board.bounds(id)!;
+    board.translate(b, 100, 0);
+    expect(board.bounds(id)![2]! - before[2]!).toBeCloseTo(100);
+  });
+
+  it('com Ctrl/Cmd não gruda', () => {
+    board.addRectangle(300, 0, 100, 100, '#000', 2, 1);
+    drag([0, 50], [350, 50], true);
+    expect(editor.bindTargets).toEqual([]);
+    expect(board.bounds(board.visibleIds().at(-1)!)![2]).toBe(350);
+  });
+
+  it('passar o mouse com a ferramenta de seta mostra onde ela grudaria', () => {
+    const a = board.addRectangle(0, 0, 100, 100, '#000', 2, 1);
+    editor.tool = 'arrow';
+    expect(editor.hover(50, 50)).toBe(true);
+    expect(editor.bindTargets).toEqual([a]);
+    expect(editor.hover(51, 50)).toBe(false);
+    expect(editor.hover(50, 50, true)).toBe(true);
+    expect(editor.bindTargets).toEqual([]);
+    editor.hover(50, 50);
+    editor.tool = 'select';
+    expect(editor.bindTargets).toEqual([]);
+  });
+
+  it('um clique sem arrastar em cima do quadrado não deixa seta', () => {
+    board.addRectangle(0, 0, 100, 100, '#000', 2, 1);
+    drag([50, 50], [51, 50]);
+    editor.pointerUp(at(51, 50));
+    expect(board.visibleIds()).toHaveLength(1);
+  });
+});

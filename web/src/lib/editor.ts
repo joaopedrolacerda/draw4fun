@@ -22,6 +22,8 @@ export interface PointerInput {
   pointerType: 'mouse' | 'pen' | 'touch' | string;
   /** Shift apertado: ao redimensionar, mantém a proporção; ao clicar, soma ou tira da seleção. */
   shift?: boolean;
+  /** Ctrl ou Cmd apertado: a seta não gruda nas formas. */
+  mod?: boolean;
 }
 
 export interface Ink {
@@ -56,6 +58,8 @@ export const FIGURE_SIZE = { width: 44, height: 80 } as const;
 const HIT_TOLERANCE = { mouse: 8, touch: 16 };
 /** Quanto o ponteiro anda antes de um clique virar arrasto, em pixels de tela. */
 const DRAG_THRESHOLD = { mouse: 3, touch: 8 };
+/** Distância da borda em que uma seta gruda na forma, em pixels de tela. */
+const BIND_REACH = 12;
 /** Raio da borracha, em pixels de tela. */
 const ERASER_RADIUS = 8;
 /** Passo entre amostras da borracha, para não pular elementos num gesto rápido. */
@@ -67,7 +71,7 @@ type Gesture =
   | { kind: 'idle' }
   | { kind: 'pan'; pointer: number; last: Vec }
   | { kind: 'box'; shape: 'rectangle' | 'figure'; pointer: number; id: string; start: Vec; startScreen: Vec }
-  | { kind: 'arrow'; pointer: number; id: string; startScreen: Vec }
+  | { kind: 'arrow'; pointer: number; id: string; start: Vec; startScreen: Vec }
   | { kind: 'pencil'; pointer: number; id: string }
   | {
       kind: 'move';
@@ -133,6 +137,8 @@ export class Editor {
   private selection: string[] = [];
   private gesture: Gesture = { kind: 'idle' };
   private pointers = new Map<number, Vec>();
+  /** Forma em que uma seta começada agora grudaria. */
+  private hoverTarget: string | null = null;
 
   constructor(
     public board: Board,
@@ -284,6 +290,25 @@ export class Editor {
     if (this.selection.length === 0) return false;
     const frame = groupFrame(this.board, this.selection, this.camera.zoom);
     return frame !== null && w.x >= frame.minX && w.x <= frame.maxX && w.y >= frame.minY && w.y <= frame.maxY;
+  }
+
+  /**
+   * Mouse passando sem botão apertado: com a ferramenta de seta, acha a forma em que ela
+   * grudaria. Devolve `true` se o destaque mudou (hora de redesenhar).
+   */
+  hover(sx: number, sy: number, mod = false): boolean {
+    const w = screenToWorld(this.camera, sx, sy);
+    const wants = this.currentTool === 'arrow' && this.gesture.kind === 'idle' && !mod;
+    const next = (wants && this.board.bindTarget(w.x, w.y, BIND_REACH / this.camera.zoom)) || null;
+    const changed = next !== this.hoverTarget;
+    this.hoverTarget = next;
+    return changed;
+  }
+
+  /** Formas a destacar: onde a seta sendo desenhada está presa, ou onde grudaria. */
+  get bindTargets(): string[] {
+    if (this.gesture.kind === 'arrow') return this.board.arrowTargets(this.gesture.id);
+    return this.currentTool === 'arrow' && this.hoverTarget ? [this.hoverTarget] : [];
   }
 
   /**
@@ -659,7 +684,8 @@ export class Editor {
       }
       case 'arrow': {
         const id = this.board.addArrow(w.x, w.y, w.x, w.y, this.ink.color, this.ink.width, this.ink.roughness);
-        this.gesture = { kind: 'arrow', pointer: p.id, id, startScreen: { x: p.x, y: p.y } };
+        this.hoverTarget = null;
+        this.gesture = { kind: 'arrow', pointer: p.id, id, start: w, startScreen: { x: p.x, y: p.y } };
         break;
       }
       case 'pencil': {
@@ -698,7 +724,7 @@ export class Editor {
       }
       case 'arrow': {
         const w = screenToWorld(this.camera, p.x, p.y);
-        this.board.setArrowEnd(g.id, w.x, w.y);
+        this.board.dragArrow(g.id, g.start.x, g.start.y, w.x, w.y, p.mod ? undefined : BIND_REACH / this.camera.zoom);
         this.events.onDocumentChange?.();
         return;
       }

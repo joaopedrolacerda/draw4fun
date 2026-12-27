@@ -609,6 +609,8 @@ mod tests {
                 points: vec![[0.0, 0.0], [100.0, 0.0]],
                 head: true,
                 label: None,
+                start: None,
+                end: None,
             },
             0.0,
         ));
@@ -628,6 +630,8 @@ mod tests {
                 points: vec![[0.0, 0.0], [0.0, 50.0], [100.0, 50.0], [100.0, 50.0]],
                 head: true,
                 label: None,
+                start: None,
+                end: None,
             },
             0.0,
         ));
@@ -644,6 +648,8 @@ mod tests {
                 points: vec![[0.0, 0.0], [50.0, 0.0], [50.0, 50.0]],
                 head: false,
                 label: None,
+                start: None,
+                end: None,
             },
             0.0,
         ));

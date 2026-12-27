@@ -29,7 +29,7 @@
     { id: 'select', label: 'Seleção', icon: 'select', key: 'V' },
     { id: 'hand', label: 'Mão (arrastar a vista)', icon: 'hand', key: 'H' },
     { id: 'rectangle', label: 'Retângulo', icon: 'rectangle', key: 'R' },
-    { id: 'arrow', label: 'Seta', icon: 'arrow', key: 'A' },
+    { id: 'arrow', label: 'Seta (gruda nas formas; Ctrl/Cmd desenha solta)', icon: 'arrow', key: 'A' },
     { id: 'figure', label: 'Boneco (clique ou arraste)', icon: 'figure', key: 'B' },
     { id: 'pencil', label: 'Lápis', icon: 'pencil', key: 'P' },
     { id: 'text', label: 'Texto', icon: 'text', key: 'T' },
@@ -205,6 +205,7 @@
       renderer.draw(ctx, editor.board, editor.camera, view.width, view.height, view.dpr, {
         selectedIds: editor.selectedIds,
         marquee: editor.marquee,
+        bindTargets: editor.bindTargets,
         hiddenId: editing?.id ?? null,
       });
       camera = { ...editor.camera };
@@ -529,6 +530,7 @@
       button: e.button,
       pointerType: e.pointerType,
       shift: e.shiftKey,
+      mod: e.ctrlKey || e.metaKey,
     };
   }
 
@@ -549,6 +551,7 @@
     lastPointer = { x: e.clientX - box.left, y: e.clientY - box.top };
     if (e.buttons === 0 && e.pointerType === 'mouse') {
       hoverCursor = editor.cursorAt(lastPointer.x, lastPointer.y);
+      if (editor.hover(lastPointer.x, lastPointer.y, e.ctrlKey || e.metaKey)) requestDraw();
     }
     // Eventos agrupados pelo navegador: sem eles, o traço livre fica com cantos.
     const target = e.currentTarget as HTMLElement;
@@ -563,6 +566,7 @@
         button: e.button,
         pointerType: ev.pointerType,
         shift: e.shiftKey,
+        mod: e.ctrlKey || e.metaKey,
       });
     }
   }

@@ -4,6 +4,7 @@
 //! o traço de esboço, o JSON e o merge entre duas cópias do mesmo desenho. A web usa este
 //! crate pelo `draw4fun-core-wasm`; o app Swift vai usar pelo UniFFI.
 
+pub mod bind;
 pub mod board;
 pub mod clipboard;
 pub mod error;
@@ -19,5 +20,5 @@ pub use board::Board;
 pub use clipboard::{CLIPBOARD_KIND, PASTE_OFFSET, is_clipboard};
 pub use error::CoreError;
 pub use merge::merge;
-pub use model::{Document, Element, Label, Mind, Point, SCHEMA_VERSION, Shape, Style};
+pub use model::{Binding, Document, Element, Label, Mind, Point, SCHEMA_VERSION, Shape, Style};
 pub use render::{PaintMode, PathCmd, RenderPath, render};

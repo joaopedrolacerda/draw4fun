@@ -212,6 +212,30 @@ it('clique duplo na linha escreve no meio dela', async () => {
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-label.png') });
 });
 
+it('seta desenhada entre dois quadrados fica presa e acompanha', async () => {
+  await open('a.draw4fun', '');
+  await page.keyboard.press('r');
+  await drawRect(500, 250);
+  await drawRect(900, 250);
+  await page.keyboard.press('a');
+  await page.mouse.move(530, 270);
+  await page.mouse.down();
+  await page.mouse.move(930, 270, { steps: 4 });
+  await page.waitForTimeout(60);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-bind.png') });
+  await page.mouse.up();
+  await page.keyboard.press('v');
+  await page.mouse.move(960, 270); // pega o segundo quadrado pela borda de fora, longe da seta
+  await page.mouse.down();
+  await page.mouse.move(960, 450, { steps: 4 });
+  await page.mouse.up();
+  await settle();
+  const [a, b, arrow] = (await alive('a.draw4fun')) as { id: string; y: number; start: { id: string }; end: { id: string }; points: [number, number][] }[];
+  expect([arrow?.start.id, arrow?.end.id]).toEqual([a?.id, b?.id]);
+  expect(Math.abs((arrow?.points[1]?.[1] ?? 0) - (b?.y ?? 0))).toBeLessThan(45);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-bind2.png') });
+});
+
 it('monta um mapa mental só pelo teclado', async () => {
   await open('a.draw4fun', '');
   await page.getByLabel('Mapa mental').click();
