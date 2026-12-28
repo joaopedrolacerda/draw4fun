@@ -15,6 +15,8 @@ function driveAuth(): Plugin {
         clientSecret: env.GOOGLE_CLIENT_SECRET?.trim() ?? '',
       });
       server.middlewares.use((req, res, next) => {
+        // Só o login: ler o corpo dos outros pedidos tiraria ele do Vite.
+        if (!req.url?.startsWith('/api/')) return next();
         void handleNode(handler, req, res).then((handled) => {
           if (!handled) next();
         });

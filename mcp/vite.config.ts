@@ -21,15 +21,17 @@ const base64: Plugin = {
   },
 };
 
-// Sai um arquivo só, `dist/draw4fun-mcp.js`, que roda com o Node sem instalar nada.
-export default defineConfig({
+// Sai um arquivo só, que roda com o Node sem instalar nada: `draw4fun-mcp.js` (local) ou, com
+// `--mode http`, `draw4fun-mcp-http.js` (usado pelo servidor do site).
+export default defineConfig(({ mode }) => ({
   plugins: [base64, dropWasmUrl],
   server: { fs: { allow: ['..'] } },
   ssr: { noExternal: true },
   build: {
-    ssr: 'src/main.ts',
+    ssr: mode === 'http' ? 'src/http.ts' : 'src/main.ts',
+    emptyOutDir: false,
     target: 'node22',
-    rollupOptions: { output: { entryFileNames: 'draw4fun-mcp.js', codeSplitting: false } },
+    rollupOptions: { output: { entryFileNames: mode === 'http' ? 'draw4fun-mcp-http.js' : 'draw4fun-mcp.js', codeSplitting: false } },
   },
   test: { include: ['src/**/*.test.ts'] },
-});
+}));

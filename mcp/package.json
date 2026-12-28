@@ -7,7 +7,7 @@
     "wasm": "../scripts/build-wasm.sh",
     "wasm:dev": "../scripts/build-wasm.sh --dev",
     "prebuild": "npm run wasm",
-    "build": "vite build",
+    "build": "vite build && vite build --mode http",
     "login": "node --env-file=../web/.env.local dist/draw4fun-mcp.js login",
     "check": "tsc --noEmit",
     "pretest": "npm run wasm:dev",

@@ -36,6 +36,13 @@ ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
 # tentaria gerar de novo, e aqui não há Rust).
 RUN npx vite build
 
+# MCP remoto: um arquivo só, com o núcleo e a fonte dentro (lê o código do site em ../web).
+WORKDIR /app/mcp
+COPY mcp/package.json mcp/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY mcp ./
+RUN npx vite build --mode http
+
 # --- 3. Servidor: Caddy (site) e Node (login com Google) -------------------------
 FROM caddy:2.8-alpine AS caddy
 
@@ -44,6 +51,7 @@ COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY web/server /app/server
 RUN rm -f /app/server/*.test.ts && echo '{"type":"module"}' > /app/package.json
+COPY --from=web /app/mcp/dist/draw4fun-mcp-http.js /app/mcp/
 COPY --from=web /app/web/dist /srv
 # O login precisa, em tempo de execução, de VITE_GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET
 # (variáveis do serviço no Railway). O segredo nunca entra na imagem.

@@ -67,5 +67,5 @@ espaços. Você mexe neles pelas ferramentas do servidor MCP `draw4fun`.
 - Não dá para apagar nem renomear quadros por aqui, nem mudar linha tracejada, cantos, opacidade ou camadas. Isso é
   feito no site: https://draw4fun.up.railway.app
 - Com o site aberto, a mudança aparece em até 30 segundos.
-- Se as ferramentas não aparecerem, o MCP não está ligado nesta IA. Se o erro falar de login, a pessoa precisa rodar
-  `npm run login` na pasta `mcp` do projeto. Avise e pare; não finja que desenhou.
+- Se as ferramentas não aparecerem, ou o erro falar de login ou acesso, a pessoa precisa entrar com Google na tela de
+  MCP deste programa (no Antigravity, **Authenticate** ao lado do draw4fun). Avise e pare; não finja que desenhou.

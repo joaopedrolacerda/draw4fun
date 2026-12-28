@@ -8,8 +8,9 @@
 :{$PORT:8080} {
 	encode zstd gzip
 
-	# Login com Google (web/server). O Railway informa o HTTPS neste cabeçalho.
-	handle /api/* {
+	# Login com Google e MCP remoto (web/server). O Railway informa o HTTPS neste cabeçalho.
+	@server path /api/* /mcp /.well-known/oauth-*
+	handle @server {
 		reverse_proxy 127.0.0.1:8081 {
 			header_up X-Forwarded-Proto {header.X-Forwarded-Proto}
 		}

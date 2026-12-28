@@ -1,9 +1,11 @@
 // Login com Google pelo servidor (OAuth 2.0, código de autorização), para o acesso ao Drive se
 // renovar sozinho. Não há banco: o refresh token fica num cookie HttpOnly, cifrado, no navegador
 // de quem usa. O site só recebe o token de acesso, que dura cerca de 1 hora. O navegador fala direto
-// com o Drive; por aqui só passam os quadros abertos por um link só para ver (`share.ts`).
+// com o Drive; por aqui só passam os quadros abertos por um link só para ver (`share.ts`)
+// ou por uma IA, no MCP remoto (`oauth.ts`).
 
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createOAuth, type McpHandler, REQUEST_COOKIE } from './oauth.ts';
 import { createShare } from './share.ts';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -21,6 +23,9 @@ export interface AuthConfig {
   clientId: string;
   clientSecret: string;
   fetch?: typeof fetch;
+  /** Atende `/mcp`; sem isto, o MCP remoto não existe. */
+  mcp?: McpHandler;
+  now?: () => number;
 }
 
 /** Acesso renovado; `ended`: o Google cancelou de vez; `failed`: passageiro. */
@@ -30,7 +35,7 @@ export type Renewal = { token: string; expiresIn: number } | 'ended' | 'failed';
  * Cifra e decifra o refresh token. A chave sai do segredo do cliente: trocou o segredo, entra de novo.
  * Cada `use` tem a sua chave: um link não serve de cookie, nem o contrário.
  */
-function sealer(secret: string, use: 'cookie-de-sessao' | 'link-do-quadro') {
+function sealer(secret: string, use: string) {
   const key = Buffer.from(hkdfSync('sha256', secret, 'draw4fun', use, 32));
   return {
     seal(text: string): string {
@@ -66,12 +71,16 @@ function sameText(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-/** Trata `/api/auth/*`; devolve `null` para qualquer outro caminho. */
+/** Trata `/api/auth/*` e as rotas do MCP; devolve `null` para qualquer outro caminho. */
 export function createAuthHandler(config: AuthConfig): (req: Request) => Promise<Response | null> {
   const doFetch: typeof fetch = config.fetch ?? ((...args) => fetch(...args));
   const { seal, open } = sealer(config.clientSecret, 'cookie-de-sessao');
   const share = createShare({ ...sealer(config.clientSecret, 'link-do-quadro'), renew, fetch: doFetch });
   const configured = config.clientId !== '' && config.clientSecret !== '';
+  const oauth =
+    config.mcp && configured
+      ? createOAuth({ sealer: (use) => sealer(config.clientSecret, use), renew, mcp: config.mcp, ...(config.now ? { now: config.now } : {}) })
+      : null;
 
   function cookie(url: URL, name: string, value: string, maxAge: number): string {
     // Em http://localhost o Safari recusa cookie `Secure`.
@@ -98,7 +107,10 @@ export function createAuthHandler(config: AuthConfig): (req: Request) => Promise
 
   function login(url: URL): Response {
     if (!configured) return redirect('/?drive=config');
-    const state = randomBytes(16).toString('hex');
+    return toGoogle(url, randomBytes(16).toString('hex'));
+  }
+
+  function toGoogle(url: URL, state: string): Response {
     const params = new URLSearchParams({
       client_id: config.clientId,
       redirect_uri: callbackUrl(url),
@@ -114,9 +126,14 @@ export function createAuthHandler(config: AuthConfig): (req: Request) => Promise
 
   async function callback(req: Request, url: URL): Promise<Response> {
     const clearState = cookie(url, STATE_COOKIE, '', 0);
-    const fail = (code: string) => redirect(`/?drive=${code}`, [clearState]);
+    let fail = (code: string) => redirect(`/?drive=${code}`, [clearState]);
     const expected = readCookie(req, STATE_COOKIE);
     if (!expected || !sameText(expected, url.searchParams.get('state') ?? '')) return fail('estado');
+    // O login foi pedido por outro programa, pelo MCP: a resposta é dele, e o site não muda.
+    const pending = oauth?.pendingFor(readCookie(req, REQUEST_COOKIE), expected);
+    if (oauth && pending) {
+      fail = (code) => oauth.complete(url, pending, { error: code === 'falha' ? 'server_error' : 'access_denied' });
+    }
     const error = url.searchParams.get('error');
     if (error) return fail(error === 'access_denied' ? 'negado' : 'falha');
     try {
@@ -133,6 +150,7 @@ export function createAuthHandler(config: AuthConfig): (req: Request) => Promise
         return fail('falha');
       }
       if (!(body.scope ?? '').split(' ').includes(DRIVE_SCOPE)) return fail('permissao');
+      if (oauth && pending) return oauth.complete(url, pending, { refresh: body.refresh_token });
       return redirect('/?drive=ok', [clearState, cookie(url, SESSION_COOKIE, seal(body.refresh_token), SESSION_MAX_AGE)]);
     } catch (e) {
       console.error('Falha ao falar com o Google', e);
@@ -213,6 +231,8 @@ export function createAuthHandler(config: AuthConfig): (req: Request) => Promise
 
   return async (req) => {
     const url = new URL(req.url);
+    const answer = await oauth?.handle(req, url, readCookie(req, REQUEST_COOKIE), (state) => toGoogle(url, state));
+    if (answer) return answer;
     if (!url.pathname.startsWith('/api/auth/')) return null;
     const route = `${req.method} ${url.pathname.slice('/api/auth/'.length)}`;
     if (route === 'GET login') return login(url);

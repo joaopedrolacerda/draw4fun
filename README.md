@@ -36,9 +36,28 @@ cp dist/* /caminho/do/vault/.obsidian/plugins/draw4fun/
 No Obsidian: **Configurações → Plugins da comunidade**, permita plugins da comunidade e ative o **draw4fun**.
 Para criar um quadro, use o ícone de lápis na lateral, o comando "Novo quadro" ou o botão direito numa pasta.
 
-## MCP: o Claude nos seus quadros
-Programa local que deixa o Claude listar, ler, criar e editar quadros, direto no seu Drive. O site aberto
-mostra as mudanças em até 30 segundos. Ele não apaga quadros.
+## MCP: o Claude e outras IAs nos seus quadros
+Deixa uma IA listar, ler, criar e editar quadros, direto no seu Drive. O site aberto mostra as mudanças em até 30
+segundos. Ela não apaga quadros.
+
+### Pelo site (recomendado)
+O servidor do site atende o MCP em `https://seu-dominio/mcp`. Não há o que instalar nem configurar a mais no Google: a
+IA abre o navegador, você permite e entra com Google.
+
+- **Claude Code:** `claude mcp add --transport http draw4fun -s user https://seu-dominio/mcp`, depois `/mcp` para entrar.
+- **Antigravity:** ponha em `~/.gemini/config/mcp_config.json` e clique em **Authenticate** em Plugins → Installed → MCP Servers:
+  ```json
+  { "mcpServers": { "draw4fun": { "serverUrl": "https://seu-dominio/mcp" } } }
+  ```
+- **Skill:** a pasta `skills/draw4fun` ensina a IA a usar bem as ferramentas. No Antigravity, copie para
+  `~/.gemini/config/skills/`. Se a IA não ler skills, cole o texto do `SKILL.md` nas instruções dela.
+
+O servidor não guarda nada: o acesso fica cifrado no programa que você ligou, e só o servidor abre. Para cortar o acesso
+de todos, remova o draw4fun em https://myaccount.google.com/connections ou saia da conta no site (os dois também
+desligam o site e os links de compartilhar). Trocar `GOOGLE_CLIENT_SECRET` tem o mesmo efeito.
+
+### No seu computador
+Alternativa que não passa pelo servidor do site:
 
 1. No Google Cloud, no cliente OAuth, acrescente `http://localhost:8765/callback` em **URIs de redirecionamento
    autorizados**, e tenha o ID e a chave secreta em `web/.env.local`.
@@ -48,25 +67,7 @@ mostra as mudanças em até 30 segundos. Ele não apaga quadros.
    claude mcp add draw4fun -s user -- node "$PWD/dist/draw4fun-mcp.js"
    ```
 
-O acesso fica em `~/.config/draw4fun/mcp.json`, legível só pelo seu usuário. Para desligar, apague esse arquivo
-e remova o draw4fun em https://myaccount.google.com/connections (isso também desconecta o site).
-
-### Em outras IAs (Antigravity e afins)
-A pasta `skills/draw4fun` é uma skill no formato `SKILL.md`: ensina a IA a usar esse MCP. No Antigravity, depois
-dos passos 1 e 2 acima (sem o `claude mcp add`), na raiz do projeto:
-
-```bash
-mkdir -p ~/.gemini/config/skills && cp -R skills/draw4fun ~/.gemini/config/skills/
-echo "$(command -v node)" "$PWD/mcp/dist/draw4fun-mcp.js"
-```
-
-e ponha os dois caminhos que aparecerem em `~/.gemini/config/mcp_config.json`:
-
-```json
-{ "mcpServers": { "draw4fun": { "command": "CAMINHO_DO_NODE", "args": ["CAMINHO_DO_draw4fun-mcp.js"] } } }
-```
-
-Outra IA serve se aceitar MCP local (stdio); se não ler skills, cole o texto do `SKILL.md` nas instruções dela.
+O acesso fica em `~/.config/draw4fun/mcp.json`, legível só pelo seu usuário.
 
 ## Estilo
 Selecione um ou mais desenhos para ver o painel **Estilo**: cor do traço, preenchimento, espessura, linha contínua,
@@ -107,7 +108,7 @@ docker run --rm -p 8080:8080 --env-file web/.env.local draw4fun
 Os quadros podem ser sincronizados no Google Drive de quem usa, com o escopo `drive.file`: o app só
 enxerga os arquivos que ele mesmo criou. Ficam na pasta **draw4fun**, com uma pasta por espaço e um
 arquivo `.draw4fun` (JSON) por quadro. Um servidor pequeno, junto do site, renova o acesso sozinho;
-ele não guarda nada, e por ele só passam os quadros abertos por um link só para ver.
+ele não guarda nada, e por ele só passam os quadros abertos por um link só para ver ou por uma IA (MCP).
 
 Sem configurar o ID do cliente, o botão do Drive não aparece e o quadro fica só no navegador.
 
