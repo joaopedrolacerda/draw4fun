@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isClipboard, newBoard, type Board } from './core';
 import { Editor, type PointerInput } from './editor';
 import type { DiagramShape } from './diagramShapes';
+import { measureText } from './text';
 
 const mouse = (x: number, y: number, extra: Partial<PointerInput> = {}): PointerInput => ({
   id: 1,
@@ -544,6 +545,58 @@ describe('Editor', () => {
       editor.pointerUp(mouse(86, 36));
       expect(Array.from(editor.board.bounds(id) ?? [])).toEqual([0, 0, 80, 60]);
       expect(editor.board.fontSize(id)).toBe(48);
+    });
+
+    describe('laterais do texto', () => {
+      const text = 'um dois';
+      let id: string;
+      const drag = (x: number, y: number, to: number) => {
+        editor.pointerDown(mouse(x, y));
+        editor.pointerMove(mouse(to, y));
+        editor.pointerUp(mouse(to, y));
+      };
+      beforeEach(() => {
+        // Cada letra vale 10; "um dois" mede 70 por 25.
+        editor.measure = (t, size, wrap) => measureText(t, size, (line) => line.length * 10, wrap);
+        editor.fontSize = 20;
+        id = editor.commitText({ world: { x: 0, y: 0 } }, text, editor.measure(text, 20)) ?? '';
+        editor.tool = 'select';
+        editor.select(id);
+        editor.board.endStep();
+      });
+
+      it('mudam a largura, quebram o texto e não mexem na letra', () => {
+        expect(editor.cursorAt(76, 12)).toBe('ew-resize');
+        drag(76, 12, 56);
+        expect(Array.from(editor.board.bounds(id) ?? [])).toEqual([0, 0, 50, 50]);
+        expect([editor.board.fontSize(id), editor.board.text(id), editor.board.wrapWidth(id)]).toEqual([20, text, 50]);
+        drag(-6, 25, -36);
+        expect(Array.from(editor.board.bounds(id) ?? [])).toEqual([-30, 0, 50, 25]);
+        editor.undo();
+        editor.undo();
+        expect(Array.from(editor.board.bounds(id) ?? [])).toEqual([0, 0, 70, 25]);
+        expect(editor.board.wrapWidth(id)).toBeUndefined();
+      });
+
+      it('tem largura mínima, e a lateral oposta fica parada', () => {
+        drag(-6, 12, 500);
+        expect(editor.board.bounds(id)?.[0]).toBe(50);
+        expect(editor.board.wrapWidth(id)).toBe(20);
+      });
+
+      it('clicar sem arrastar não muda nada, e dentro do texto continua movendo', () => {
+        drag(76, 12, 77);
+        expect(editor.board.wrapWidth(id)).toBeUndefined();
+        expect(editor.cursorAt(60, 12)).toBe('move');
+      });
+
+      it('só com um texto selecionado', () => {
+        const box = editor.board.addRectangle(200, 0, 100, 100, '#000', 2, 1);
+        editor.select(box);
+        expect(editor.handleAt(307, 50)).toBeNull();
+        editor.selectAll();
+        expect(editor.handleAt(-7, 50)).toBeNull();
+      });
     });
 
     it('traço livre estica junto', () => {

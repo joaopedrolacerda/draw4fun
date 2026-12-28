@@ -4,7 +4,7 @@
 
 import type { Board } from './core';
 import { type Camera, type Vec, initialCamera, panBy, screenToWorld, worldToScreen, zoomAt } from './camera';
-import { HANDLES, type Handle, type Rect, containsRect, corner, cursorFor, elementRect, groupFrame, groupRect, opposite, rectFrom } from './selection';
+import { FRAME_PADDING, HANDLES, type Handle, type Rect, SIDES, type Side, containsRect, corner, cursorFor, elementRect, groupFrame, groupRect, hasSides, opposite, rectFrom } from './selection';
 import { type LoadedImage, placeImage } from './images';
 import { DEFAULT_FONT_SIZE, LINE_HEIGHT, type TextSize } from './text';
 import { type DiagramShape, layerOrder, shapesBounds, transformShape } from './diagramShapes';
@@ -56,7 +56,8 @@ export interface TextRequest {
   centered?: boolean;
 }
 
-export type MeasureText = (text: string, fontSize: number) => TextSize;
+/** Com `wrap`, o texto quebra nessa largura. */
+export type MeasureText = (text: string, fontSize: number, wrap?: number) => TextSize;
 
 export const INK_COLORS = ['#1f2933', '#c2410c', '#1d4ed8', '#15803d'] as const;
 
@@ -124,6 +125,16 @@ type Gesture =
       grab: Vec;
       keepAspect: boolean;
     }
+  | {
+      kind: 'wrap';
+      pointer: number;
+      id: string;
+      side: Side;
+      /** Limites do texto no começo do gesto. */
+      from: Rect;
+      startScreen: Vec;
+      dragging: boolean;
+    }
   | { kind: 'pinch'; startDistance: number; startZoom: number; anchor: Vec };
 
 export interface EditorEvents {
@@ -145,6 +156,8 @@ export class Editor {
   camera: Camera = initialCamera();
   ink: Ink = { color: INK_COLORS[0], width: 2, roughness: 1 };
   fontSize = DEFAULT_FONT_SIZE;
+  /** Mede com a fonte de verdade. Sem isto, as laterais dos textos não mudam a largura. */
+  measure: MeasureText | null = null;
   /** Espaço apertado: qualquer ferramenta vira mão, como em editores de desenho. */
   spaceHeld = false;
 
@@ -282,7 +295,7 @@ export class Editor {
   }
 
   /** Alça de redimensionar da seleção sob o ponto da tela, se houver. */
-  handleAt(sx: number, sy: number, pointerType = 'mouse'): Handle | null {
+  handleAt(sx: number, sy: number, pointerType = 'mouse'): Handle | Side | null {
     if (this.selection.length === 0) return null;
     const frame = groupFrame(this.board, this.selection, this.camera.zoom);
     if (!frame) return null;
@@ -291,6 +304,15 @@ export class Editor {
       const c = corner(frame, h);
       const s = worldToScreen(this.camera, c.x, c.y);
       if (Math.abs(s.x - sx) <= reach && Math.abs(s.y - sy) <= reach) return h;
+    }
+    if (!this.measure || !hasSides(this.board, this.selection)) return null;
+    // A lateral inteira serve de alça. Para dentro, só até a borda do texto: ali o gesto é mover.
+    const a = worldToScreen(this.camera, frame.minX, frame.minY);
+    const b = worldToScreen(this.camera, frame.maxX, frame.maxY);
+    if (sy < a.y || sy > b.y) return null;
+    for (const side of SIDES) {
+      const out = side === 'w' ? a.x - sx : sx - b.x;
+      if (out <= reach && out >= -FRAME_PADDING) return side;
     }
     return null;
   }
@@ -654,6 +676,12 @@ export class Editor {
     switch (this.currentTool) {
       case 'select': {
         const handle = this.handleAt(p.x, p.y, p.pointerType);
+        if (handle === 'w' || handle === 'e') {
+          const id = this.selectedId;
+          const from = id && elementRect(this.board, id);
+          if (from) this.gesture = { kind: 'wrap', pointer: p.id, id, side: handle, from, startScreen: { x: p.x, y: p.y }, dragging: false };
+          return;
+        }
         if (handle) {
           this.startResize(p, handle, w);
           return;
@@ -821,6 +849,20 @@ export class Editor {
             to.minY + (r.maxY - g.from.minY) * sy,
           );
         }
+        this.events.onDocumentChange?.();
+        return;
+      }
+      case 'wrap': {
+        // Clicar na lateral sem arrastar não pode fixar a largura.
+        g.dragging ||= Math.abs(p.x - g.startScreen.x) > DRAG_THRESHOLD.mouse;
+        const text = this.board.text(g.id);
+        const fontSize = this.board.fontSize(g.id);
+        if (!g.dragging || !this.measure || text === undefined || fontSize === undefined) return;
+        const moved = (p.x - g.startScreen.x) / this.camera.zoom;
+        // Nunca mais estreito que uma letra.
+        const width = Math.max(fontSize, g.from.maxX - g.from.minX + (g.side === 'e' ? moved : -moved));
+        const x = g.side === 'e' ? g.from.minX : g.from.maxX - width;
+        this.board.wrapText(g.id, x, width, this.measure(text, fontSize, width).height);
         this.events.onDocumentChange?.();
         return;
       }

@@ -24,7 +24,7 @@
   import { BLANK_DIAGRAM, TEMPLATES, type DiagramInsert } from './lib/mermaid';
   import { BLANK_PLAIN } from './lib/plainDiagram';
   import { Autosaver, EmergencyBackup, type SaveStatus } from './lib/storage';
-  import { DEFAULT_FONT_SIZE, FONT_FAMILY, LINE_HEIGHT, fontString, measureText, type TextSize } from './lib/text';
+  import { DEFAULT_FONT_SIZE, FONT_FAMILY, LINE_HEIGHT, fontString, lineWidth, measureText, type TextSize } from './lib/text';
 
   /** Só dentro de outro programa (plugin do Obsidian): ele guarda o arquivo no lugar do navegador. */
   let { host }: { host?: BoardHost } = $props();
@@ -52,6 +52,8 @@
     value: string;
     color: string;
     fontSize: number;
+    /** Largura em que o texto quebra, se foi escolhida. */
+    wrap: number | undefined;
   }
 
   let root: HTMLElement | undefined = $state();
@@ -129,14 +131,9 @@
   const view = { width: 0, height: 0, dpr: 1 };
   let frame = 0;
 
-  /** Medida de texto com a fonte de verdade, num canvas fora da tela. */
-  const measureCtx = document.createElement('canvas').getContext('2d');
-  function measure(value: string, fontSize: number): TextSize {
-    return measureText(value, fontSize, (line) => {
-      if (!measureCtx) return line.length * fontSize * 0.5;
-      measureCtx.font = fontString(fontSize);
-      return measureCtx.measureText(line).width;
-    });
+  /** Medida de texto com a fonte de verdade. Com `wrap`, o texto quebra nessa largura. */
+  function measure(value: string, fontSize: number, wrap?: number): TextSize {
+    return measureText(value, fontSize, (line) => lineWidth(line, fontSize), wrap);
   }
 
   /** Embaixo do botão, sem sair do quadro (que não ocupa a janela toda dentro de um hospedeiro). */
@@ -649,6 +646,7 @@
       value: id ? (editor.board.text(id) ?? editor.board.label(id) ?? '') : '',
       color: id ? (editor.board.strokeColor(id) ?? color) : color,
       fontSize: id ? (editor.board.fontSize(id) ?? editor.board.labelFontSize(id) ?? LABEL_FONT_SIZE) : editor.fontSize,
+      wrap: id ? editor.board.wrapWidth(id) : undefined,
     };
     requestDraw();
     // Espera o clique terminar: senão o navegador devolve o foco ao canvas e a caixa fecha na hora.
@@ -662,7 +660,7 @@
     const current = editing;
     if (!current || !editor) return;
     editing = null;
-    editor.commitText({ id: current.id, world: current.world }, current.value, measure(current.value, current.fontSize));
+    editor.commitText({ id: current.id, world: current.world }, current.value, measure(current.value, current.fontSize, current.wrap));
     requestDraw();
   }
 
@@ -686,12 +684,14 @@
   const textBox = $derived.by(() => {
     if (!editing) return null;
     const at = worldToScreen(camera, editing.world.x, editing.world.y);
-    const size = measure(editing.value || ' ', editing.fontSize);
+    const size = measure(editing.value || ' ', editing.fontSize, editing.wrap);
     const fontPx = editing.fontSize * camera.zoom;
+    // Sobra para o cursor; com largura fixa, a mesma folga da quebra, para as linhas baterem.
+    const room = editing.wrap === undefined ? fontPx : 1;
     return {
-      left: editing.centered ? at.x - (size.width * camera.zoom + fontPx) / 2 : at.x,
+      left: editing.centered ? at.x - (size.width * camera.zoom + room) / 2 : at.x,
       top: editing.centered ? at.y - (size.height * camera.zoom) / 2 : at.y,
-      width: size.width * camera.zoom + fontPx,
+      width: size.width * camera.zoom + room,
       height: size.height * camera.zoom,
       fontPx,
     };
@@ -1052,6 +1052,7 @@
         },
         onTextRequest: openText,
       });
+      editor.measure = measure;
       editor.tool = tool;
       editor.ink = { ...editor.ink, color };
       syncBackground();
@@ -1126,10 +1127,11 @@
       bind:value={editing.value}
       class="text-editor"
       class:centered={editing.centered}
+      class:wrapped={editing.wrap !== undefined}
       aria-label="Texto"
       spellcheck="false"
       autocapitalize="sentences"
-      wrap="off"
+      wrap={editing.wrap === undefined ? 'off' : 'soft'}
       style:left="{textBox.left}px"
       style:top="{textBox.top}px"
       style:width="{textBox.width}px"
@@ -1479,6 +1481,11 @@
     overflow: hidden;
     white-space: pre;
     min-width: 1ch;
+  }
+
+  .text-editor.wrapped {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .text-editor.centered {

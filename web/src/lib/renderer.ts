@@ -4,8 +4,8 @@
 import type { Board } from './core';
 import type { Camera } from './camera';
 import { decodePath, type PaintMode } from './path';
-import { HANDLES, HANDLE_SIZE, type Rect, corner, groupFrame, selectionFrame } from './selection';
-import { LINE_HEIGHT, fontString, lines } from './text';
+import { HANDLES, HANDLE_SIZE, type Rect, corner, groupFrame, hasSides, selectionFrame } from './selection';
+import { LINE_HEIGHT, fontString, lineWidth, lines, wrapLines } from './text';
 import { DEFAULT_EXPORT, type ExportOptions, exportFrame } from './exportImage';
 import { DEFAULT_BACKGROUND, displayInk, gridDotColor, resolveBackground } from './background';
 
@@ -260,9 +260,12 @@ export class Renderer {
     }
     if (mode === 'text') {
       const b = board.bounds(id);
+      const text = board.text(id) ?? '';
+      const fontSize = board.fontSize(id) ?? 24;
+      const wrap = board.wrapWidth(id);
       item.text = {
-        lines: lines(board.text(id) ?? ''),
-        fontSize: board.fontSize(id) ?? 24,
+        lines: wrap === undefined ? lines(text) : wrapLines(text, wrap, (line) => lineWidth(line, fontSize)),
+        fontSize,
         x: b?.[0] ?? 0,
         y: b?.[1] ?? 0,
       };
@@ -358,6 +361,15 @@ function drawSelection(ctx: CanvasRenderingContext2D, board: Board, ids: readonl
     const c = corner(frame, h);
     ctx.fillRect(c.x - size / 2, c.y - size / 2, size, size);
     ctx.strokeRect(c.x - size / 2, c.y - size / 2, size, size);
+  }
+  if (hasSides(board, ids)) {
+    // Mais estreitas que as dos cantos: mudam só a largura.
+    const [w, h] = [size * 0.6, size * 1.6];
+    for (const x of [frame.minX, frame.maxX]) {
+      const y = (frame.minY + frame.maxY - h) / 2;
+      ctx.fillRect(x - w / 2, y, w, h);
+      ctx.strokeRect(x - w / 2, y, w, h);
+    }
   }
   ctx.restore();
 }

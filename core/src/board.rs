@@ -249,6 +249,7 @@ impl Board {
                 height: height.max(0.0),
                 text: text.to_owned(),
                 font_size,
+                wrap: false,
             },
         )
     }
@@ -316,6 +317,35 @@ impl Board {
         *text = new_text.to_owned();
         *width = new_width.max(0.0);
         *height = new_height.max(0.0);
+        self.touch(id)?;
+        self.arrange(id)
+    }
+
+    /// Fixa a largura de um texto, que passa a quebrar para caber nela. A altura é a medida
+    /// da plataforma já com as quebras; a letra não muda de tamanho.
+    pub fn wrap_text(
+        &mut self,
+        id: &str,
+        new_x: f64,
+        new_width: f64,
+        new_height: f64,
+    ) -> Result<(), CoreError> {
+        self.record(id);
+        let el = self.element_mut(id)?;
+        let Shape::Text {
+            x,
+            width,
+            height,
+            wrap,
+            ..
+        } = &mut el.shape
+        else {
+            return Err(CoreError::WrongKind(id.into()));
+        };
+        *x = new_x;
+        *width = new_width.max(MIN_SIZE);
+        *height = new_height.max(0.0);
+        *wrap = true;
         self.touch(id)?;
         self.arrange(id)
     }
@@ -641,7 +671,8 @@ mod tests {
                 width: 70.0,
                 height: 60.0,
                 text: "olá\nmundo".into(),
-                font_size: 24.0
+                font_size: 24.0,
+                wrap: false,
             }
         );
         assert_eq!(el.version, 2);
@@ -732,7 +763,8 @@ mod tests {
                 width: 80.0,
                 height: 50.0,
                 text: "oi".into(),
-                font_size: 40.0
+                font_size: 40.0,
+                wrap: false,
             }
         );
     }
@@ -748,6 +780,29 @@ mod tests {
         assert_eq!(board.bounds(&id), Some(b(0.0, 0.0, 1.0, 1.0)));
         board.resize(&id, b(0.0, 0.0, 10.0, 20.0)).expect("existe");
         assert_eq!(board.bounds(&id), Some(b(0.0, 0.0, 10.0, 20.0)));
+    }
+
+    #[test]
+    fn largura_do_texto_fica_guardada_e_acompanha_o_canto() {
+        let mut board = Board::new(1);
+        let id = board.add_text(10.0, 10.0, "oi mundo", 20.0, 80.0, 25.0, Style::default());
+        assert!(!board.to_json().expect("json").contains("wrap"));
+        board.end_step();
+        board.wrap_text(&id, 30.0, 60.0, 50.0).expect("existe");
+        board.end_step();
+        assert_eq!(board.bounds(&id), Some(b(30.0, 10.0, 90.0, 60.0)));
+        assert!(board.to_json().expect("json").contains("\"wrap\":true"));
+        board
+            .resize(&id, b(30.0, 10.0, 150.0, 110.0))
+            .expect("existe");
+        assert_eq!(board.bounds(&id), Some(b(30.0, 10.0, 150.0, 110.0)));
+        board.end_step();
+        board.undo();
+        board.undo();
+        assert_eq!(board.bounds(&id), Some(b(10.0, 10.0, 90.0, 35.0)));
+        assert!(!board.to_json().expect("json").contains("wrap"));
+        let r = board.add_rectangle(0.0, 0.0, 10.0, 10.0, Style::default());
+        assert!(board.wrap_text(&r, 0.0, 5.0, 5.0).is_err());
     }
 
     #[test]

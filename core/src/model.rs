@@ -171,6 +171,10 @@ pub enum Shape {
         height: f64,
         text: String,
         font_size: f64,
+        /// A largura foi escolhida por quem desenha: o texto quebra para caber nela. As
+        /// quebras são calculadas ao desenhar, e `text` guarda só o que foi digitado.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wrap: bool,
     },
     /// Imagem. O conteúdo fica em [`Document::files`], pela chave `file_id`, para a mesma
     /// imagem colada duas vezes ocupar espaço uma vez só.

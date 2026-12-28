@@ -261,7 +261,7 @@ export function edit(b: Board, changes: readonly Change[], remove: readonly stri
       if (isBox) setBoxText(b, c.id, c.texto);
       else if (kind === 'text' || kind === 'arrow') {
         const font = (kind === 'text' ? b.fontSize(c.id) : b.labelFontSize(c.id)) ?? BOX_FONT;
-        const size = measure(c.texto, font);
+        const size = measure(c.texto, font, b.wrapWidth(c.id));
         if (kind === 'arrow') b.setLabel(c.id, c.texto, font, size.width, size.height);
         else if (c.texto.trim()) b.setText(c.id, c.texto, size.width, size.height);
         else b.remove(c.id);

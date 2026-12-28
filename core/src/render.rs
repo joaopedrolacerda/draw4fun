@@ -650,6 +650,7 @@ mod tests {
                 height: 10.0,
                 text: "a".into(),
                 font_size: 20.0,
+                wrap: false,
             },
         };
         let path = render(&el);

@@ -7,6 +7,10 @@ import type { Vec } from './camera';
 export type Handle = 'nw' | 'ne' | 'sw' | 'se';
 export const HANDLES: readonly Handle[] = ['nw', 'ne', 'sw', 'se'];
 
+/** Lateral de um texto: muda a largura, e o texto quebra para caber. */
+export type Side = 'w' | 'e';
+export const SIDES: readonly Side[] = ['w', 'e'];
+
 export interface Rect {
   minX: number;
   minY: number;
@@ -66,6 +70,11 @@ export function containsRect(outer: Rect, inner: Rect): boolean {
   return inner.minX >= outer.minX && inner.maxX <= outer.maxX && inner.minY >= outer.minY && inner.maxY <= outer.maxY;
 }
 
+/** Os selecionados são um texto só: ele ganha alças nas laterais. */
+export function hasSides(board: Board, ids: readonly string[]): boolean {
+  return ids.length === 1 && board.kind(ids[0] ?? '') === 'text';
+}
+
 export function corner(r: Rect, h: Handle): Vec {
   return {
     x: h === 'nw' || h === 'sw' ? r.minX : r.maxX,
@@ -77,6 +86,7 @@ export function opposite(h: Handle): Handle {
   return ({ nw: 'se', se: 'nw', ne: 'sw', sw: 'ne' } as const)[h];
 }
 
-export function cursorFor(h: Handle): string {
+export function cursorFor(h: Handle | Side): string {
+  if (h === 'w' || h === 'e') return 'ew-resize';
   return h === 'nw' || h === 'se' ? 'nwse-resize' : 'nesw-resize';
 }

@@ -285,6 +285,23 @@ impl Board {
         self.inner.set_text(id, text, width, height).map_err(js_err)
     }
 
+    /// Fixa a largura do texto, com a altura já medida com as quebras.
+    #[wasm_bindgen(js_name = wrapText)]
+    pub fn wrap_text(&mut self, id: &str, x: f64, width: f64, height: f64) -> Result<(), JsError> {
+        self.inner.wrap_text(id, x, width, height).map_err(js_err)
+    }
+
+    /// Largura em que o texto quebra; `undefined` se ele tem a largura do que foi escrito.
+    #[wasm_bindgen(js_name = wrapWidth)]
+    pub fn wrap_width(&self, id: &str) -> Option<f64> {
+        match self.inner.get(id).map(|e| &e.shape) {
+            Some(Shape::Text {
+                wrap: true, width, ..
+            }) => Some(*width),
+            _ => None,
+        }
+    }
+
     pub fn translate(&mut self, id: &str, dx: f64, dy: f64) -> Result<(), JsError> {
         self.inner.translate(id, dx, dy).map_err(js_err)
     }

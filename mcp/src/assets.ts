@@ -12,7 +12,7 @@ function bytes(base64: string): Uint8Array<ArrayBuffer> {
 export const ready = (): Promise<void> => loadCore(bytes(wasmData));
 
 let font: opentype.Font | null = null;
-export function measure(text: string, fontSize: number): TextSize {
+export function measure(text: string, fontSize: number, wrap?: number): TextSize {
   const f = (font ??= opentype.parse(bytes(fontData).buffer));
-  return measureText(text, fontSize, (line) => f.getAdvanceWidth(line, fontSize));
+  return measureText(text, fontSize, (line) => f.getAdvanceWidth(line, fontSize), wrap);
 }
