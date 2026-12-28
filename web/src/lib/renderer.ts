@@ -14,6 +14,9 @@ interface Cached {
   path: Path2D;
   mode: PaintMode;
   color: string;
+  opacity: number;
+  /** Traço e espaço; vazio na linha contínua. */
+  dash: number[];
   width: number;
   /** Miolo pintado, em formas fechadas. */
   fill?: { path: Path2D; color: string };
@@ -147,6 +150,8 @@ export class Renderer {
       const item = this.lookup(board, id);
       if (!item) continue;
       const color = displayInk(item.color, background);
+      ctx.globalAlpha = item.opacity;
+      ctx.setLineDash(item.dash);
       if (item.text) drawMindPath(ctx, board, id, shown, color, item.width);
       // A linha continua aparecendo enquanto o texto dela é editado.
       if (id === hiddenId && item.mode !== 'stroke') continue;
@@ -175,6 +180,8 @@ export class Renderer {
         ctx.stroke(item.path);
       }
     }
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([]);
   }
 
   /** Garante que a imagem do elemento (se for imagem) já foi decodificada. */
@@ -232,6 +239,8 @@ export class Renderer {
       mode,
       color: board.strokeColor(id) ?? '#000',
       width: board.strokeWidth(id) ?? 1,
+      opacity: board.opacity(id) ?? 1,
+      dash: Array.from(board.dashPattern(id)),
     };
     const fillData = board.fillPath(id);
     if (fillData) {

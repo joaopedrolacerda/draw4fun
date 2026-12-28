@@ -4,7 +4,9 @@
 //! lado web (`web/src/lib/core/*.test.ts`), que carrega o `.wasm` gerado de verdade.
 
 use draw4fun_core::geometry::Bounds;
+use draw4fun_core::model::Dash;
 use draw4fun_core::render::{PaintMode, RenderPath, fill};
+use draw4fun_core::style::{Layer, StyleChange, dash_pattern};
 use draw4fun_core::{Board as CoreBoard, CoreError, Document, Label, Point, Shape, Style};
 use wasm_bindgen::prelude::*;
 
@@ -21,7 +23,7 @@ fn style(stroke_color: String, stroke_width: f64, roughness: f64) -> Style {
         stroke_color,
         stroke_width,
         roughness,
-        fill_color: None,
+        ..Style::default()
     }
 }
 
@@ -335,6 +337,107 @@ impl Board {
         }
     }
 
+    // Aparência. Cada `set` devolve `false` se nada mudou ou não se aplica ao elemento.
+
+    #[wasm_bindgen(js_name = setStrokeWidth)]
+    pub fn set_stroke_width(&mut self, id: &str, width: f64) -> Result<bool, JsError> {
+        self.restyle(id, StyleChange::Width(width))
+    }
+
+    #[wasm_bindgen(js_name = setRoughness)]
+    pub fn set_roughness(&mut self, id: &str, roughness: f64) -> Result<bool, JsError> {
+        self.restyle(id, StyleChange::Roughness(roughness))
+    }
+
+    /// `"solid"`, `"dashed"` ou `"dotted"`.
+    #[wasm_bindgen(js_name = setDash)]
+    pub fn set_dash(&mut self, id: &str, dash: &str) -> Result<bool, JsError> {
+        let dash = match dash {
+            "dashed" => Dash::Dashed,
+            "dotted" => Dash::Dotted,
+            _ => Dash::Solid,
+        };
+        self.restyle(id, StyleChange::Dash(dash))
+    }
+
+    #[wasm_bindgen(js_name = setRounded)]
+    pub fn set_rounded(&mut self, id: &str, rounded: bool) -> Result<bool, JsError> {
+        self.restyle(id, StyleChange::Rounded(rounded))
+    }
+
+    #[wasm_bindgen(js_name = setOpacity)]
+    pub fn set_opacity(&mut self, id: &str, opacity: f64) -> Result<bool, JsError> {
+        self.restyle(id, StyleChange::Opacity(opacity))
+    }
+
+    /// Com ou sem ponta de seta no fim da linha.
+    #[wasm_bindgen(js_name = setHead)]
+    pub fn set_head(&mut self, id: &str, head: bool) -> Result<bool, JsError> {
+        self.restyle(id, StyleChange::Head(head))
+    }
+
+    /// Espessura, se o elemento tiver traço para engrossar.
+    #[wasm_bindgen(js_name = editableWidth)]
+    pub fn editable_width(&self, id: &str) -> Option<f64> {
+        self.styled(id, StyleChange::Width(1.0))
+            .map(|e| e.style.stroke_width)
+    }
+
+    /// Tremido do traço, se o elemento tiver.
+    pub fn roughness(&self, id: &str) -> Option<f64> {
+        self.styled(id, StyleChange::Roughness(1.0))
+            .map(|e| e.style.roughness)
+    }
+
+    /// Tipo da linha, se o elemento puder ser tracejado.
+    pub fn dash(&self, id: &str) -> Option<String> {
+        self.styled(id, StyleChange::Dash(Dash::Solid)).map(|e| {
+            match e.style.dash {
+                Dash::Solid => "solid",
+                Dash::Dashed => "dashed",
+                Dash::Dotted => "dotted",
+            }
+            .to_string()
+        })
+    }
+
+    /// Cantos arredondados, se o elemento tiver cantos.
+    pub fn rounded(&self, id: &str) -> Option<bool> {
+        self.styled(id, StyleChange::Rounded(true))
+            .map(|e| e.style.rounded)
+    }
+
+    pub fn opacity(&self, id: &str) -> Option<f64> {
+        self.inner.get(id).map(|e| e.style.opacity)
+    }
+
+    /// Ponta de seta, se for uma linha.
+    pub fn head(&self, id: &str) -> Option<bool> {
+        match self.inner.get(id).map(|e| &e.shape) {
+            Some(Shape::Arrow { head, .. }) => Some(*head),
+            _ => None,
+        }
+    }
+
+    /// Traço e espaço para desenhar a linha; vazio se for contínua.
+    #[wasm_bindgen(js_name = dashPattern)]
+    pub fn dash_pattern(&self, id: &str) -> Vec<f64> {
+        self.styled(id, StyleChange::Dash(Dash::Solid))
+            .map(|e| dash_pattern(&e.style))
+            .unwrap_or_default()
+    }
+
+    /// Leva para outra camada: `"back"`, `"backward"`, `"forward"` ou `"front"`.
+    pub fn reorder(&mut self, ids: Vec<String>, to: &str) -> Result<bool, JsError> {
+        let to = match to {
+            "back" => Layer::Back,
+            "backward" => Layer::Backward,
+            "forward" => Layer::Forward,
+            _ => Layer::Front,
+        };
+        self.inner.reorder(&ids, to).map_err(js_err)
+    }
+
     /// Pinta o miolo de uma forma fechada (`undefined` tira); `false` se nada mudou.
     #[wasm_bindgen(js_name = setFill)]
     pub fn set_fill(&mut self, id: &str, color: Option<String>) -> Result<bool, JsError> {
@@ -561,6 +664,15 @@ impl Board {
 }
 
 impl Board {
+    fn restyle(&mut self, id: &str, change: StyleChange) -> Result<bool, JsError> {
+        self.inner.restyle(id, change).map_err(js_err)
+    }
+
+    /// O elemento, se a mudança fizer sentido nele.
+    fn styled(&self, id: &str, change: StyleChange) -> Option<&draw4fun_core::Element> {
+        self.inner.get(id).filter(|e| change.fits(e))
+    }
+
     fn label_of(&self, id: &str) -> Option<&Label> {
         match self.inner.get(id).map(|e| &e.shape) {
             Some(Shape::Arrow { label, .. }) => label.as_ref(),

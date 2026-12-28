@@ -123,6 +123,7 @@ impl Board {
             .iter()
             .map(|e| (e.id.clone(), self.new_id()))
             .collect();
+        let top = self.doc.top_z();
         let mut ids = Vec::with_capacity(clip.elements.len());
         for mut el in clip.elements {
             el.id = new_ids
@@ -148,6 +149,7 @@ impl Board {
             el.version = 1;
             el.nonce = self.rng.next_u32();
             el.deleted = false;
+            el.z = top;
             el.shape.translate(dx, dy);
             ids.push(el.id.clone());
             self.record_new(&el.id);

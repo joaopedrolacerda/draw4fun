@@ -18,6 +18,18 @@ fn is_true(v: &bool) -> bool {
     *v
 }
 
+fn one() -> f64 {
+    1.0
+}
+
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
 fn default_pressure() -> f64 {
     0.5
 }
@@ -49,6 +61,22 @@ impl Point {
     }
 }
 
+/// Linha contínua, tracejada ou pontilhada.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl Dash {
+    fn is_solid(&self) -> bool {
+        *self == Dash::Solid
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Style {
@@ -59,6 +87,14 @@ pub struct Style {
     /// Cor do miolo das formas fechadas. Sem ela, só o contorno.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Dash::is_solid")]
+    pub dash: Dash,
+    /// Cantos arredondados (retângulo).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rounded: bool,
+    /// De 0 (invisível) a 1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub opacity: f64,
 }
 
 impl Default for Style {
@@ -68,6 +104,9 @@ impl Default for Style {
             stroke_width: 2.0,
             roughness: 1.0,
             fill_color: None,
+            dash: Dash::Solid,
+            rounded: false,
+            opacity: 1.0,
         }
     }
 }
@@ -223,6 +262,9 @@ pub struct Element {
     /// Só nas ideias de um mapa mental.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mind: Option<Mind>,
+    /// Camada: maior fica na frente. Empatados seguem a ordem do arquivo.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub z: f64,
     #[serde(flatten)]
     pub shape: Shape,
 }
@@ -231,7 +273,8 @@ pub struct Element {
 #[serde(rename_all = "camelCase")]
 pub struct Document {
     pub schema_version: u32,
-    /// Em ordem de desenho: o último fica por cima.
+    /// Em ordem de criação. Para a ordem de desenho, que leva em conta as camadas, use
+    /// [`Document::visible`].
     pub elements: Vec<Element>,
     /// Conteúdo das imagens, pela chave que os elementos `image` usam.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -285,8 +328,16 @@ impl Document {
         self.elements.iter().find(|e| e.id == id)
     }
 
+    /// Os que não foram apagados, em ordem de desenho: o último fica por cima.
     pub fn visible(&self) -> impl DoubleEndedIterator<Item = &Element> {
-        self.elements.iter().filter(|e| !e.deleted)
+        let mut all: Vec<&Element> = self.elements.iter().filter(|e| !e.deleted).collect();
+        all.sort_by(|a, b| a.z.total_cmp(&b.z));
+        all.into_iter()
+    }
+
+    /// Camada de quem entra agora: junto dos mais à frente, e depois deles na ordem do arquivo.
+    pub(crate) fn top_z(&self) -> f64 {
+        self.elements.iter().map(|e| e.z).fold(0.0, f64::max)
     }
 }
 

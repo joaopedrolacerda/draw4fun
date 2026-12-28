@@ -51,6 +51,27 @@ mostra as mudanças em até 30 segundos. Ele não apaga quadros.
 O acesso fica em `~/.config/draw4fun/mcp.json`, legível só pelo seu usuário. Para desligar, apague esse arquivo
 e remova o draw4fun em https://myaccount.google.com/connections (isso também desconecta o site).
 
+### Em outras IAs (Antigravity e afins)
+A pasta `skills/draw4fun` é uma skill no formato `SKILL.md`: ensina a IA a usar esse MCP. No Antigravity, depois
+dos passos 1 e 2 acima (sem o `claude mcp add`), na raiz do projeto:
+
+```bash
+mkdir -p ~/.gemini/config/skills && cp -R skills/draw4fun ~/.gemini/config/skills/
+echo "$(command -v node)" "$PWD/mcp/dist/draw4fun-mcp.js"
+```
+
+e ponha os dois caminhos que aparecerem em `~/.gemini/config/mcp_config.json`:
+
+```json
+{ "mcpServers": { "draw4fun": { "command": "CAMINHO_DO_NODE", "args": ["CAMINHO_DO_draw4fun-mcp.js"] } } }
+```
+
+Outra IA serve se aceitar MCP local (stdio); se não ler skills, cole o texto do `SKILL.md` nas instruções dela.
+
+## Estilo
+Selecione um ou mais desenhos para ver o painel **Estilo**: cor do traço, preenchimento, espessura, linha contínua,
+tracejada ou pontilhada, ponta, traço à mão, cantos, opacidade e camadas. O botão na barra da seleção abre e fecha.
+
 ## Mapa mental, texto na linha e bibliotecas
 - **Mapa mental:** o botão na barra cria a ideia central. Tab cria um ramo, Enter um irmão, clique duplo ou F2
   edita. Os ramos se arrumam sozinhos e acompanham a ideia ao arrastar, copiar ou apagar.

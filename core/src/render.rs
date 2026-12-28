@@ -4,8 +4,8 @@
 //! pontos de controle levemente deslocados, o que dá a cara de traço feito à mão.
 //! O deslocamento vem da semente do elemento, então o desenho é sempre o mesmo.
 
-use crate::geometry::{Bounds, fill_polygon};
-use crate::model::{Element, Point, Shape};
+use crate::geometry::{Bounds, bounds, corner_radius, fill_polygon};
+use crate::model::{Dash, Element, Point, Shape, Style};
 use crate::rng::Rng;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,9 +58,39 @@ impl RenderPath {
     }
 }
 
+/// Como o traço é feito: quanto treme e quantas vezes a mão passa.
+#[derive(Debug, Clone, Copy)]
+struct Pen {
+    roughness: f64,
+    passes: u8,
+}
+
+impl Pen {
+    fn new(roughness: f64) -> Self {
+        Pen {
+            roughness,
+            passes: if roughness <= 0.0 { 1 } else { 2 },
+        }
+    }
+
+    fn of(style: &Style) -> Self {
+        let mut pen = Pen::new(style.roughness);
+        // Dois tracejados quase sobrepostos tapariam os espaços um do outro.
+        if style.dash != Dash::Solid {
+            pen.passes = 1;
+        }
+        pen
+    }
+}
+
 pub fn render(element: &Element) -> RenderPath {
     let mut rng = Rng::new(u64::from(element.seed));
+    let pen = Pen::of(&element.style);
     match &element.shape {
+        Shape::Rectangle { .. } if element.style.rounded => RenderPath {
+            mode: PaintMode::Stroke,
+            commands: bounds(element).map_or_else(Vec::new, |b| rounded_box(&mut rng, b, pen)),
+        },
         Shape::Rectangle {
             x,
             y,
@@ -76,7 +106,7 @@ pub fn render(element: &Element) -> RenderPath {
             let mut commands = Vec::with_capacity(16);
             for i in 0..4 {
                 let (a, b) = (corners[i], corners[(i + 1) % 4]);
-                sketchy_line(&mut rng, a, b, element.style.roughness, &mut commands);
+                sketchy_line(&mut rng, a, b, pen, &mut commands);
             }
             RenderPath {
                 mode: PaintMode::Stroke,
@@ -97,7 +127,7 @@ pub fn render(element: &Element) -> RenderPath {
         },
         Shape::Arrow { points, head, .. } => RenderPath {
             mode: PaintMode::Stroke,
-            commands: arrow(&mut rng, points, *head, element.style.roughness),
+            commands: arrow(&mut rng, points, *head, pen),
         },
         Shape::Figure {
             x,
@@ -106,7 +136,7 @@ pub fn render(element: &Element) -> RenderPath {
             height,
         } => RenderPath {
             mode: PaintMode::Stroke,
-            commands: figure(&mut rng, *x, *y, *width, *height, element.style.roughness),
+            commands: figure(&mut rng, *x, *y, *width, *height, pen),
         },
     }
 }
@@ -151,7 +181,7 @@ pub(crate) fn mind_frame(seed: u32, b: Bounds, roughness: f64) -> Vec<PathCmd> {
             &mut rng,
             corners[i],
             corners[(i + 1) % 4],
-            roughness,
+            Pen::new(roughness),
             &mut out,
         );
     }
@@ -183,16 +213,10 @@ const ARROW_HEAD_MAX: f64 = 18.0;
 
 /// Haste rabiscada (um trecho por par de pontos) mais duas abas curtas na ponta,
 /// alinhadas com o último trecho.
-fn arrow(rng: &mut Rng, points: &[[f64; 2]], with_head: bool, roughness: f64) -> Vec<PathCmd> {
+fn arrow(rng: &mut Rng, points: &[[f64; 2]], with_head: bool, pen: Pen) -> Vec<PathCmd> {
     let mut out = Vec::with_capacity(8 * points.len());
     for w in points.windows(2) {
-        sketchy_line(
-            rng,
-            (w[0][0], w[0][1]),
-            (w[1][0], w[1][1]),
-            roughness,
-            &mut out,
-        );
+        sketchy_line(rng, (w[0][0], w[0][1]), (w[1][0], w[1][1]), pen, &mut out);
     }
     let Some(&[bx, by]) = points.last().filter(|_| with_head) else {
         return out;
@@ -219,18 +243,18 @@ fn arrow(rng: &mut Rng, points: &[[f64; 2]], with_head: bool, roughness: f64) ->
     for side in [-1.0, 1.0] {
         let angle = back + side * ARROW_HEAD_ANGLE;
         let tip = (b.0 + head * angle.cos(), b.1 + head * angle.sin());
-        sketchy_line(rng, b, tip, roughness, &mut out);
+        sketchy_line(rng, b, tip, pen, &mut out);
     }
     out
 }
 
 /// Boneco de palitinho que ocupa a caixa: cabeça, tronco, braços e pernas.
-fn figure(rng: &mut Rng, x: f64, y: f64, w: f64, h: f64, roughness: f64) -> Vec<PathCmd> {
+fn figure(rng: &mut Rng, x: f64, y: f64, w: f64, h: f64, pen: Pen) -> Vec<PathCmd> {
     let mut out = Vec::with_capacity(40);
     let cx = x + w / 2.0;
     let head = (w * 0.6).min(h * 0.28);
     let r = head / 2.0;
-    sketchy_ellipse(rng, (cx, y + r), r, r, roughness, &mut out);
+    sketchy_ellipse(rng, (cx, y + r), r, r, pen, &mut out);
     let neck = y + head;
     let hip = y + h * 0.65;
     let shoulder = neck + (hip - neck) * 0.25;
@@ -243,7 +267,67 @@ fn figure(rng: &mut Rng, x: f64, y: f64, w: f64, h: f64, roughness: f64) -> Vec<
         ((cx, hip), (x + w * 0.88, y + h)),
     ];
     for (a, b) in lines {
-        sketchy_line(rng, a, b, roughness, &mut out);
+        sketchy_line(rng, a, b, pen, &mut out);
+    }
+    out
+}
+
+/// Caixa de cantos redondos, cada volta feita de uma vez só, sem levantar a mão.
+fn rounded_box(rng: &mut Rng, b: Bounds, pen: Pen) -> Vec<PathCmd> {
+    /// Distância dos pontos de controle que melhor imita um quarto de círculo.
+    const ARC: f64 = 0.5523;
+    let r = corner_radius(b);
+    let k = r * (1.0 - ARC);
+    // De cada lado: começo, fim e o canto que vem depois.
+    let sides = [
+        (
+            (b.min_x + r, b.min_y),
+            (b.max_x - r, b.min_y),
+            (b.max_x, b.min_y),
+        ),
+        (
+            (b.max_x, b.min_y + r),
+            (b.max_x, b.max_y - r),
+            (b.max_x, b.max_y),
+        ),
+        (
+            (b.max_x - r, b.max_y),
+            (b.min_x + r, b.max_y),
+            (b.min_x, b.max_y),
+        ),
+        (
+            (b.min_x, b.max_y - r),
+            (b.min_x, b.min_y + r),
+            (b.min_x, b.min_y),
+        ),
+    ];
+    let size = b.width().min(b.height());
+    let shake = pen.roughness * (size * 0.02).min(1.8);
+    let bow = pen.roughness * (size * 0.02).min(3.0);
+    let mut out = Vec::with_capacity(20);
+    for _ in 0..pen.passes {
+        let mut near =
+            |p: (f64, f64), amp: f64| (p.0 + rng.range(-amp, amp), p.1 + rng.range(-amp, amp));
+        let starts = sides.map(|s| near(s.0, shake));
+        out.push(PathCmd::MoveTo(starts[0].0, starts[0].1));
+        for (i, (from, to, corner)) in sides.into_iter().enumerate() {
+            let end = near(to, shake);
+            let along = |t: f64| (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            let (c1, c2) = (near(along(0.3), bow), near(along(0.7), bow));
+            out.push(PathCmd::CubicTo(c1.0, c1.1, c2.0, c2.1, end.0, end.1));
+            let next = starts[(i + 1) % 4];
+            let after = sides[(i + 1) % 4].0;
+            // Do fim do lado até o canto e do canto ao próximo lado, parando perto do canto.
+            let toward = |p: (f64, f64)| {
+                let len = (corner.0 - p.0).hypot(corner.1 - p.1).max(1e-9);
+                (
+                    corner.0 - (corner.0 - p.0) / len * k,
+                    corner.1 - (corner.1 - p.1) / len * k,
+                )
+            };
+            let (a, z) = (toward(to), toward(after));
+            out.push(PathCmd::CubicTo(a.0, a.1, z.0, z.1, next.0, next.1));
+        }
     }
     out
 }
@@ -255,11 +339,11 @@ fn sketchy_ellipse(
     c: (f64, f64),
     rx: f64,
     ry: f64,
-    roughness: f64,
+    pen: Pen,
     out: &mut Vec<PathCmd>,
 ) {
-    let passes = if roughness <= 0.0 { 1 } else { 2 };
-    for pass in 0..passes {
+    let roughness = pen.roughness;
+    for pass in 0..pen.passes {
         let amp = if pass == 0 { 1.0 } else { 0.8 } * roughness;
         let (rx, ry) = (
             rx * (1.0 + rng.range(-0.06, 0.06) * amp),
@@ -290,13 +374,8 @@ fn sketchy_ellipse(
 }
 
 /// Uma linha de `a` a `b` desenhada duas vezes, cada vez com um tremido diferente.
-fn sketchy_line(
-    rng: &mut Rng,
-    a: (f64, f64),
-    b: (f64, f64),
-    roughness: f64,
-    out: &mut Vec<PathCmd>,
-) {
+fn sketchy_line(rng: &mut Rng, a: (f64, f64), b: (f64, f64), pen: Pen, out: &mut Vec<PathCmd>) {
+    let roughness = pen.roughness;
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let len = (dx * dx + dy * dy).sqrt();
     if roughness <= 0.0 || len < 1e-6 {
@@ -308,7 +387,7 @@ fn sketchy_line(
     // Linhas curtas tremem menos, para não virarem bolinhas.
     let end_jitter = roughness * (len * 0.08).min(2.5);
     let bow = roughness * (len * 0.03).min(5.0);
-    for pass in 0..2 {
+    for pass in 0..pen.passes {
         let scale = if pass == 0 { 1.0 } else { 0.8 };
         let mut j = |amp: f64| rng.range(-amp, amp) * scale;
         let start = (a.0 + j(end_jitter), a.1 + j(end_jitter));
@@ -441,6 +520,7 @@ mod tests {
             seed,
             deleted: false,
             mind: None,
+            z: 0.0,
             style: Style {
                 roughness,
                 ..Style::default()
@@ -462,6 +542,7 @@ mod tests {
             seed: 1,
             deleted: false,
             mind: None,
+            z: 0.0,
             style: Style::default(),
             shape: Shape::Freehand { points },
         }
@@ -560,6 +641,7 @@ mod tests {
             seed: 1,
             deleted: false,
             mind: None,
+            z: 0.0,
             style: Style::default(),
             shape: Shape::Text {
                 x: 0.0,
@@ -583,6 +665,7 @@ mod tests {
             seed: 4,
             deleted: false,
             mind: None,
+            z: 0.0,
             style: Style {
                 roughness,
                 ..Style::default()
@@ -676,6 +759,37 @@ mod tests {
                 "fugiu: {x}, {y}"
             );
         }
+    }
+
+    #[test]
+    fn tracejado_passa_uma_vez_so_e_cantos_redondos_ficam_na_caixa() {
+        let shape = Shape::Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let mut el = element(shape, 1.0);
+        let moves = |e: &Element| {
+            let cmds = render(e).commands;
+            cmds.iter()
+                .filter(|c| matches!(c, PathCmd::MoveTo(..)))
+                .count()
+        };
+        assert_eq!(moves(&el), 8);
+        el.style.dash = Dash::Dashed;
+        assert_eq!(moves(&el), 4);
+        el.style.rounded = true;
+        assert_eq!(moves(&el), 1);
+        for cmd in render(&el).commands {
+            if let PathCmd::CubicTo(.., x, y) = cmd {
+                assert!((-3.0..=203.0).contains(&x) && (-3.0..=103.0).contains(&y));
+            }
+        }
+        // O canto de verdade fica fora do miolo.
+        let polygon = fill_polygon(&el).expect("tem miolo");
+        assert!(!crate::geometry::inside_polygon(&polygon, 1.0, 1.0));
+        assert!(crate::geometry::inside_polygon(&polygon, 100.0, 50.0));
     }
 
     #[test]

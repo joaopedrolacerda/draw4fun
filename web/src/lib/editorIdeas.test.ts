@@ -146,13 +146,13 @@ describe('preenchimento', () => {
     const b = board.addRectangle(50, 0, 10, 10, '#000', 2, 1);
     board.endStep();
     editor.setSelection([a, b]);
-    expect(editor.canFillSelection).toBe(true);
-    expect(editor.setSelectionFill('#ffcc00')).toBe(true);
+    expect(editor.selectionStyle?.canFill).toBe(true);
+    expect(editor.restyle((b, id) => b.setFill(id, '#ffcc00'))).toBe(true);
     expect([board.fillColor(a), board.fillColor(b)]).toEqual(['#ffcc00', '#ffcc00']);
     editor.undo();
     expect(board.fillColor(a)).toBeUndefined();
     editor.select(board.addArrow(0, 0, 9, 9, '#000', 2, 1));
-    expect(editor.canFillSelection).toBe(false);
+    expect(editor.selectionStyle?.canFill).toBe(false);
   });
 });
 
@@ -224,5 +224,44 @@ describe('seta presa a uma forma', () => {
     drag([50, 50], [51, 50]);
     editor.pointerUp(at(51, 50));
     expect(board.visibleIds()).toHaveLength(1);
+  });
+});
+
+describe('estilo da seleção', () => {
+  it('mostra só o que se aplica e muda tudo num passo só', () => {
+    const box = board.addRectangle(0, 0, 100, 60, '#000', 2, 1);
+    const line = board.addArrow(0, 200, 100, 200, '#000', 2, 1);
+    board.endStep();
+    editor.selectAll();
+    expect(editor.selectionStyle).toEqual({
+      color: '#000', canFill: true, fill: null, width: 2, dash: 'solid', roughness: 1, rounded: false, head: true, opacity: 1,
+    });
+    editor.restyle((b, id) => b.setDash(id, 'dashed'));
+    expect([board.dash(box), board.dash(line)]).toEqual(['dashed', 'dashed']);
+    expect(board.dashPattern(box)).toHaveLength(2);
+    editor.undo();
+    expect([board.dash(box), board.dash(line)]).toEqual(['solid', 'solid']);
+    editor.select(line);
+    expect(editor.selectionStyle).toMatchObject({ canFill: false, rounded: null });
+    expect(editor.restyle((b, id) => b.setRounded(id, true))).toBe(false);
+  });
+
+  it('arrastar a opacidade vira um passo só do desfazer', () => {
+    const box = board.addRectangle(0, 0, 100, 60, '#000', 2, 1);
+    board.endStep();
+    editor.select(box);
+    for (const o of [0.8, 0.6, 0.4]) editor.restyle((b, id) => b.setOpacity(id, o), false);
+    editor.restyle((b, id) => b.setOpacity(id, 0.4), true);
+    editor.undo();
+    expect(board.opacity(box)).toBe(1);
+  });
+
+  it('camadas', () => {
+    const a = board.addRectangle(0, 0, 100, 60, '#000', 2, 1);
+    const b = board.addRectangle(0, 0, 100, 60, '#000', 2, 1);
+    editor.select(a);
+    expect(editor.moveLayer('front')).toBe(true);
+    expect(board.visibleIds()).toEqual([b, a]);
+    expect(editor.moveLayer('front')).toBe(false);
   });
 });

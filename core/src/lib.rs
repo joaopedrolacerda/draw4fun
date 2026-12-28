@@ -15,6 +15,7 @@ pub mod mind;
 pub mod model;
 pub mod render;
 pub mod rng;
+pub mod style;
 
 pub use board::Board;
 pub use clipboard::{CLIPBOARD_KIND, PASTE_OFFSET, is_clipboard};

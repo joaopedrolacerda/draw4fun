@@ -505,6 +505,7 @@ impl Board {
             deleted: false,
             style,
             mind: None,
+            z: self.doc.top_z(),
             shape,
         };
         self.record_new(&id);

@@ -32,6 +32,22 @@ export interface Ink {
   roughness: number;
 }
 
+export type Dash = 'solid' | 'dashed' | 'dotted';
+export type LayerMove = 'back' | 'backward' | 'forward' | 'front';
+
+/** Aparência da seleção: o valor do primeiro que tem cada propriedade; `null` se nenhum tem. */
+export interface SelectionStyle {
+  color: string | null;
+  canFill: boolean;
+  fill: string | null;
+  width: number | null;
+  dash: Dash | null;
+  roughness: number | null;
+  rounded: boolean | null;
+  head: boolean | null;
+  opacity: number;
+}
+
 /** Pedido para abrir a caixa de texto: novo texto em `world`, ou edição do texto (ou do texto da linha) `id`. */
 export interface TextRequest {
   world: Vec;
@@ -559,21 +575,45 @@ export class Editor {
     return true;
   }
 
-  /** Algum selecionado tem miolo para pintar. */
-  get canFillSelection(): boolean {
-    return this.selection.some((id) => this.board.canFill(id));
+  /** O que o painel de estilo mostra; `null` sem seleção. */
+  get selectionStyle(): SelectionStyle | null {
+    if (this.selection.length === 0) return null;
+    const { board } = this;
+    const first = <T>(read: (id: string) => T | undefined): T | null => {
+      for (const id of this.selection) {
+        const value = read(id);
+        if (value !== undefined) return value;
+      }
+      return null;
+    };
+    return {
+      color: first((id) => (board.kind(id) === 'image' ? undefined : board.strokeColor(id))),
+      canFill: this.selection.some((id) => board.canFill(id)),
+      fill: first((id) => board.fillColor(id)),
+      width: first((id) => board.editableWidth(id)),
+      dash: first((id) => board.dash(id) as Dash | undefined),
+      roughness: first((id) => board.roughness(id)),
+      rounded: first((id) => board.rounded(id)),
+      head: first((id) => board.head(id)),
+      opacity: first((id) => board.opacity(id)) ?? 1,
+    };
   }
 
-  /** Cor do miolo do primeiro selecionado que tem um. */
-  get selectionFill(): string | null {
-    return this.selection.map((id) => this.board.fillColor(id)).find((c) => c !== undefined) ?? null;
-  }
-
-  /** Pinta o miolo dos selecionados (`null` tira), num passo só. `false` se nada mudou. */
-  setSelectionFill(color: string | null): boolean {
+  /**
+   * Muda a aparência de cada selecionado; quem não tem a propriedade fica como está. `done`
+   * falso deixa o passo do desfazer aberto (arrastando um controle). `false` se nada mudou.
+   */
+  restyle(change: (board: Board, id: string) => boolean, done = true): boolean {
     let changed = false;
-    for (const id of this.selection) changed = this.board.setFill(id, color ?? undefined) || changed;
-    if (!changed) return false;
+    for (const id of this.selection) changed = change(this.board, id) || changed;
+    if (done) changed = this.board.endStep() || changed;
+    if (changed) this.events.onDocumentChange?.();
+    return changed;
+  }
+
+  /** Leva a seleção para outra camada, num passo só. */
+  moveLayer(to: LayerMove): boolean {
+    if (this.selection.length === 0 || !this.board.reorder([...this.selection], to)) return false;
     this.board.endStep();
     this.events.onDocumentChange?.();
     return true;

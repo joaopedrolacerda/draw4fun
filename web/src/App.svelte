@@ -4,6 +4,7 @@
   import BoardsPanel from './components/BoardsPanel.svelte';
   import DriveMenu from './components/DriveMenu.svelte';
   import LibraryPanel from './components/LibraryPanel.svelte';
+  import StylePanel from './components/StylePanel.svelte';
   import DiagramDialog from './components/DiagramDialog.svelte';
   import { DriveApi } from './lib/drive/api';
   import { ServerAuth } from './lib/drive/auth';
@@ -11,7 +12,7 @@
   import { type BoardMeta, BoardStore, DEFAULT_WORKSPACE, FIRST_BOARD_NAME, type Workspace } from './lib/boards/store';
   import { initialCamera, worldToScreen, type Camera, type Vec } from './lib/camera';
   import { boardFromJson, isClipboard, loadCore, newBoard } from './lib/core';
-  import { Editor, INK_COLORS, LABEL_FONT_SIZE, type PointerInput, type TextRequest, type Tool } from './lib/editor';
+  import { Editor, INK_COLORS, LABEL_FONT_SIZE, type PointerInput, type SelectionStyle, type TextRequest, type Tool } from './lib/editor';
   import type { BoardHost } from './lib/host';
   import { Renderer } from './lib/renderer';
   import { BACKGROUNDS, DEFAULT_BACKGROUND, displayInk, isDark, resolveBackground, tint } from './lib/background';
@@ -92,8 +93,10 @@
   let canRedo = $state(false);
   /** Painel de bibliotecas aberto. */
   let libraryOpen = $state(false);
-  /** Miolo da seleção: sem o que pintar, vazio ou já pintado. */
-  let selectionFill = $state<'none' | 'empty' | 'filled'>('none');
+  /** Aparência da seleção, para o painel de estilo. */
+  let selectionStyle = $state.raw<SelectionStyle | null>(null);
+  /** Painel de estilo à mostra quando há seleção. Em tela pequena começa fechado, para não cobrir o quadro. */
+  let styleOpen = $state(window.innerWidth > 900);
   /** Janela de diagrama aberta: título, texto inicial e se o texto é simples ou Mermaid. */
   let diagram = $state<{ title: string; code: string; language: 'plain' | 'mermaid' } | null>(null);
   /** Submenu de diagrama aberto, posicionado embaixo do botão (fora da barra, que rola). */
@@ -176,15 +179,11 @@
     tool = 'select';
   }
 
-  /** Quanto o miolo é mais claro que a tinta: o texto por cima continua legível. */
-  const FILL_TINT = 0.75;
+  /** Preenchimentos do painel: as tintas do quadro, bem claras, e um amarelo. */
+  const FILL_COLORS = [...INK_COLORS.map((c) => tint(c, 0.75)), '#fdf0b8'];
 
-  function toggleFill(): void {
-    editor?.setSelectionFill(selectionFill === 'filled' ? null : tint(color, FILL_TINT));
-  }
-
-  function syncFill(): void {
-    selectionFill = !editor?.canFillSelection ? 'none' : editor.selectionFill ? 'filled' : 'empty';
+  function syncStyle(): void {
+    selectionStyle = editor?.selectionStyle ?? null;
   }
 
   function toggleBackgroundMenu(e: MouseEvent): void {
@@ -1011,7 +1010,7 @@
       editor = new Editor(board, {
         onDocumentChange: () => {
           syncBackground();
-          syncFill();
+          syncStyle();
           requestDraw();
           persist();
           canUndo = editor?.canUndo ?? false;
@@ -1026,7 +1025,7 @@
         onViewChange: requestDraw,
         onSelectionChange: (ids) => {
           selectedCount = ids.length;
-          syncFill();
+          syncStyle();
           requestDraw();
         },
         onTextRequest: openText,
@@ -1197,18 +1196,16 @@
 
   {#if selectedCount > 0}
     <div class="selection-bar" role="toolbar" aria-label="Seleção">
-      {#if selectionFill !== 'none'}
-        <button
-          class="tool"
-          class:active={selectionFill === 'filled'}
-          aria-pressed={selectionFill === 'filled'}
-          aria-label="Preencher"
-          title={selectionFill === 'filled' ? 'Tirar o preenchimento' : 'Preencher com a cor atual, mais clara'}
-          onclick={toggleFill}
-        >
-          <Icon name="fill" />
-        </button>
-      {/if}
+      <button
+        class="tool"
+        class:active={styleOpen}
+        aria-pressed={styleOpen}
+        aria-label="Estilo"
+        title="Cores, traço, cantos e camadas"
+        onclick={() => ((styleOpen = !styleOpen), (boardsOpen = false))}
+      >
+        <Icon name="style" />
+      </button>
       <button class="tool" aria-label="Copiar como PNG" title="Copiar como PNG — Shift+Alt+C" onclick={copySelectionAsPng}>
         <Icon name="copyImage" />
       </button>
@@ -1219,6 +1216,24 @@
         <Icon name="trash" />
       </button>
     </div>
+  {/if}
+
+  {#if selectionStyle && styleOpen && !boardsOpen}
+    <StylePanel
+      style={selectionStyle}
+      inks={INK_COLORS}
+      fills={FILL_COLORS}
+      show={(c) => displayInk(c, background)}
+      onColor={selectColor}
+      onFill={(c) => editor?.restyle((b, id) => b.setFill(id, c ?? undefined))}
+      onWidth={(w) => editor?.restyle((b, id) => b.setStrokeWidth(id, w))}
+      onDash={(d) => editor?.restyle((b, id) => b.setDash(id, d))}
+      onRoughness={(r) => editor?.restyle((b, id) => b.setRoughness(id, r))}
+      onRounded={(r) => editor?.restyle((b, id) => b.setRounded(id, r))}
+      onHead={(h) => editor?.restyle((b, id) => b.setHead(id, h))}
+      onOpacity={(o, done) => editor?.restyle((b, id) => b.setOpacity(id, o), done)}
+      onLayer={(to) => editor?.moveLayer(to)}
+    />
   {/if}
 
   <div class="zoom" aria-label="Zoom">
@@ -1732,6 +1747,13 @@
   @media (max-width: 1240px) {
     .boards-button {
       top: calc(max(12px, env(safe-area-inset-top)) + 60px);
+    }
+  }
+
+  /* No celular os botões Quadros e Drive ocupam essa linha: a barra da seleção fica abaixo deles. */
+  @media (max-width: 700px) {
+    .selection-bar {
+      top: calc(max(12px, env(safe-area-inset-top)) + 116px);
     }
   }
 

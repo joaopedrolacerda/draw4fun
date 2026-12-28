@@ -82,6 +82,7 @@ mod tests {
             seed: 1,
             deleted: false,
             mind: None,
+            z: 0.0,
             style: Style::default(),
             shape: Shape::Rectangle {
                 x,

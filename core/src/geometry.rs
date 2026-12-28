@@ -151,6 +151,9 @@ pub fn fill_polygon(element: &Element) -> Option<Vec<[f64; 2]>> {
     match &element.shape {
         Shape::Rectangle { .. } => {
             let b = bounds(element)?;
+            if element.style.rounded {
+                return Some(rounded_polygon(b));
+            }
             Some(vec![
                 [b.min_x, b.min_y],
                 [b.max_x, b.min_y],
@@ -165,6 +168,32 @@ pub fn fill_polygon(element: &Element) -> Option<Vec<[f64; 2]>> {
         } if points.len() >= 3 => Some(points.clone()),
         _ => None,
     }
+}
+
+/// Raio dos cantos arredondados: proporcional nas caixas pequenas, com um teto nas grandes.
+pub(crate) fn corner_radius(b: Bounds) -> f64 {
+    (b.width().min(b.height()) * 0.25).min(28.0)
+}
+
+fn rounded_polygon(b: Bounds) -> Vec<[f64; 2]> {
+    use std::f64::consts::FRAC_PI_2;
+    const STEPS: u32 = 6;
+    let r = corner_radius(b);
+    // Centro de cada canto, a partir do de cima à direita, no sentido do relógio.
+    let centers = [
+        (b.max_x - r, b.min_y + r),
+        (b.max_x - r, b.max_y - r),
+        (b.min_x + r, b.max_y - r),
+        (b.min_x + r, b.min_y + r),
+    ];
+    let mut out = Vec::with_capacity(28);
+    for (i, (cx, cy)) in (0u32..).zip(centers) {
+        for s in 0..=STEPS {
+            let a = FRAC_PI_2 * (f64::from(i) - 1.0 + f64::from(s) / f64::from(STEPS));
+            out.push([cx + r * a.cos(), cy + r * a.sin()]);
+        }
+    }
+    out
 }
 
 /// O ponto está dentro do polígono (regra par-ímpar).
@@ -263,6 +292,7 @@ mod tests {
             seed: 1,
             deleted: false,
             mind: None,
+            z: 0.0,
             style: Style::default(),
             shape,
         }
