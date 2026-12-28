@@ -3,7 +3,7 @@
 # Imagem de produção do draw4fun (usada pelo Railway).
 #   1. wasm: compila o núcleo em Rust para WebAssembly.
 #   2. web:  gera o site com o Vite.
-#   3. final: só os arquivos estáticos, servidos pelo Caddy na porta $PORT.
+#   3. final: o Caddy serve o site na porta $PORT; o Node cuida do login com Google.
 
 # --- 1. Núcleo em WASM -------------------------------------------------------
 FROM rust:1.99-slim AS wasm
@@ -36,10 +36,18 @@ ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
 # tentaria gerar de novo, e aqui não há Rust).
 RUN npx vite build
 
-# --- 3. Servidor estático --------------------------------------------------------
-FROM caddy:2.8-alpine
+# --- 3. Servidor: Caddy (site) e Node (login com Google) -------------------------
+FROM caddy:2.8-alpine AS caddy
+
+FROM node:22-alpine
+COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
 COPY Caddyfile /etc/caddy/Caddyfile
+COPY web/server /app/server
+RUN rm -f /app/server/*.test.ts && echo '{"type":"module"}' > /app/package.json
 COPY --from=web /app/web/dist /srv
+# O login precisa, em tempo de execução, de VITE_GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET
+# (variáveis do serviço no Railway). O segredo nunca entra na imagem.
 # O Railway informa a porta em $PORT; fora dele, 8080.
 ENV PORT=8080
 EXPOSE 8080
+CMD ["node", "/app/server/main.ts"]

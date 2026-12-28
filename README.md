@@ -9,6 +9,10 @@ cd web && npm install && npm run dev
 
 Veja `CLAUDE.md` para a estrutura, as regras e os comandos.
 
+## Quadros e espaços
+O botão com o nome do quadro, no canto superior esquerdo, abre o painel: criar, renomear (clique duplo),
+duplicar e mover quadros entre espaços. Quadros apagados ficam 30 dias na lixeira.
+
 ## Diagramas (Mermaid)
 O botão de diagrama na barra abre um menu: escrever em [Mermaid](https://mermaid.js.org/intro/syntax-reference.html)
 do zero ou partir de um modelo (fluxograma, sequência, classes, estados ou entidade-relacionamento).
@@ -48,26 +52,26 @@ O `Dockerfile` da raiz gera a imagem de produção em três etapas: compila o n�
 porta `$PORT` que o Railway informa. O Railway acha o `Dockerfile` sozinho.
 
 1. No Railway, crie um serviço a partir do repositório do GitHub (ou use `railway up` nesta pasta).
-2. Nas variáveis do serviço, crie `VITE_GOOGLE_CLIENT_ID` com o ID do cliente OAuth. Ela entra
-   no build (o Vite grava no site); depois de mudar, faça um novo deploy.
+2. Nas variáveis do serviço, crie `VITE_GOOGLE_CLIENT_ID` (ID do cliente OAuth; entra no build, então
+   depois de mudar faça um novo deploy) e `GOOGLE_CLIENT_SECRET` (chave secreta do mesmo cliente).
 3. Em **Settings → Networking**, gere um domínio público.
 4. No Google Cloud, no cliente OAuth, acrescente o domínio em **Origens JavaScript autorizadas**
-   (`https://seu-dominio`) e em **URIs de redirecionamento autorizados** (`https://seu-dominio/`,
-   com a barra no fim). Sem isso o login com Google é recusado.
+   (`https://seu-dominio`) e em **URIs de redirecionamento autorizados**
+   (`https://seu-dominio/api/auth/callback`). Sem isso o login com Google é recusado.
 
 Para testar a imagem localmente:
 
 ```bash
 docker build --build-arg VITE_GOOGLE_CLIENT_ID=seu-id -t draw4fun .
-docker run --rm -p 8080:8080 draw4fun
+docker run --rm -p 8080:8080 --env-file web/.env.local draw4fun
 ```
 
 ## Google Drive
 
-O quadro pode ser sincronizado no Google Drive de quem usa. O login é feito direto no navegador,
-por redirecionamento (OAuth 2.0, fluxo de token), sem servidor e sem pop-up, com o escopo `drive.file`: o app só enxerga os arquivos
-que ele mesmo criou. Os quadros ficam numa pasta **draw4fun** no Drive, um arquivo `.draw4fun` (JSON)
-por quadro.
+Os quadros podem ser sincronizados no Google Drive de quem usa, com o escopo `drive.file`: o app só
+enxerga os arquivos que ele mesmo criou. Ficam na pasta **draw4fun**, com uma pasta por espaço e um
+arquivo `.draw4fun` (JSON) por quadro. Um servidor pequeno, junto do site, renova o acesso sozinho;
+ele não guarda nada e os desenhos não passam por ele.
 
 Sem configurar o ID do cliente, o botão do Drive não aparece e o quadro fica só no navegador.
 
@@ -77,18 +81,19 @@ Sem configurar o ID do cliente, o botão do Drive não aparece e o quadro fica s
 2. **APIs e serviços → Biblioteca**: ative a **Google Drive API**.
 3. **Google Auth Platform** (tela de consentimento):
    - **Branding**: nome do app "draw4fun" e o seu e-mail de suporte.
-   - **Público**: "Externo". Enquanto o app estiver em "Teste", adicione o seu Gmail em **Usuários de teste**.
+   - **Público**: "Externo". Clique em **Publicar app** para ficar "Em produção":
+     em "Teste", o Google encerra o acesso a cada 7 dias.
    - **Acesso a dados**: adicione o escopo `https://www.googleapis.com/auth/drive.file`.
      Ele não é sensível, então não precisa de verificação do Google para publicar.
 4. **Clientes → Criar cliente → Aplicativo da Web**:
    - **Origens JavaScript autorizadas**: `http://localhost:5173` (e o endereço do site publicado, quando houver).
-   - **URIs de redirecionamento autorizados**: `http://localhost:5173/`, **com a barra no fim**
-     (e o endereço do site publicado com a barra, quando houver). O Google volta para a raiz do site.
-5. Copie o **ID do cliente** (termina em `.apps.googleusercontent.com`) para `web/.env.local`:
+   - **URIs de redirecionamento autorizados**: `http://localhost:5173/api/auth/callback`
+     (e `https://seu-dominio/api/auth/callback`, quando houver).
+5. Copie o **ID do cliente** e a **chave secreta** para `web/.env.local`:
    ```bash
    cp web/.env.example web/.env.local
    ```
-   e preencha `VITE_GOOGLE_CLIENT_ID=`.
+   e preencha `VITE_GOOGLE_CLIENT_ID=` e `GOOGLE_CLIENT_SECRET=`.
 6. Reinicie o `npm run dev`. O botão **Entrar com Google** aparece no canto superior direito.
 
 ### Como a sincronização funciona
@@ -97,7 +102,7 @@ Sem configurar o ID do cliente, o botão do Drive não aparece e o quadro fica s
 - Envia uns segundos depois de cada mudança, confere o Drive a cada 30 s e quando a aba volta ao foco.
 - Se os dois lados mudaram, junta elemento por elemento pelo merge do núcleo (nada se perde;
   quando o mesmo elemento mudou nos dois, vale a mudança mais recente).
-- "Entrar" leva a página para o Google e volta; o desenho é gravado antes de sair.
-- O acesso dura cerca de 1 hora e fica na aba (sobrevive a recarregar, some ao fechar a aba).
-  Depois disso aparece **Reconectar ao Drive**: um clique, que volta direto se você já tinha permitido.
-  As mudanças ficam guardadas no navegador até lá.
+- "Entrar" leva a página para o Google e volta. Vale por aparelho, e o acesso se renova sozinho até você
+  sair ou cancelar o acesso na conta Google.
+- Todos os quadros são sincronizados, não só o aberto. Se algo parar de ir para o Drive, aparece um aviso.
+- Várias abas podem ficar abertas, até no mesmo quadro: as mudanças se juntam.

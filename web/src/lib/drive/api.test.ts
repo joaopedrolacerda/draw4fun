@@ -54,26 +54,21 @@ describe('DriveApi', () => {
     expect(await new DriveApi(async () => 't', fn).findFolder()).toBeNull();
   });
 
-  it('cria o quadro com metadados e conteúdo num envio só', async () => {
-    const { fn, calls } = fakeFetch([json({ id: 'arq1', version: '3' })]);
-    const api = new DriveApi(async () => 't', fn);
-    expect(await api.create('pasta1', 'Meu quadro.draw4fun', '{"schemaVersion":1}')).toEqual({ id: 'arq1', version: '3' });
-    const call = calls[0];
-    expect(call?.url).toContain('/upload/drive/v3/files?uploadType=multipart');
-    expect(call?.init.method).toBe('POST');
-    const body = String(call?.init.body);
+  it('cria o quadro na pasta do espaço, com nome, marca e conteúdo num envio só', async () => {
+    const { fn, calls } = fakeFetch([json({ id: 'arq1', md5Checksum: 'h' })]);
+    expect(await new DriveApi(async () => 't', fn).createBoard('pasta1', 'Ideias', 'q1', '{"x":1}')).toEqual({ id: 'arq1', hash: 'h' });
+    const body = String(calls[0]?.init.body);
+    expect(body).toContain('"name":"Ideias.draw4fun"');
     expect(body).toContain('"parents":["pasta1"]');
-    expect(body).toContain('"appProperties":{"draw4fun":"board"}');
-    expect(body).toContain('{"schemaVersion":1}');
-    expect(header(call, 'Content-Type')).toMatch(/^multipart\/related; boundary=/);
+    expect(body).toContain('"appProperties":{"draw4fun":"board","draw4funId":"q1"}');
+    expect(body).toContain('{"x":1}');
   });
 
   it('atualiza só o conteúdo', async () => {
-    const { fn, calls } = fakeFetch([json({ id: 'arq1', version: '4' })]);
-    await new DriveApi(async () => 't', fn).update('arq1', '{}');
-    expect(calls[0]?.url).toContain('/upload/drive/v3/files/arq1?uploadType=media');
+    const { fn, calls } = fakeFetch([json({ id: 'arq1', md5Checksum: 'h2' })]);
+    expect(await new DriveApi(async () => 't', fn).updateContent('arq1', '{}')).toEqual({ id: 'arq1', hash: 'h2' });
     expect(calls[0]?.init.method).toBe('PATCH');
-    expect(calls[0]?.init.body).toBe('{}');
+    expect(calls[0]?.url).toContain('/upload/drive/v3/files/arq1?uploadType=media');
   });
 
   it('baixa o conteúdo como texto', async () => {
@@ -82,52 +77,61 @@ describe('DriveApi', () => {
     expect(calls[0]?.url).toContain('/files/arq1?alt=media');
   });
 
-  it('arquivo na lixeira ou apagado conta como inexistente', async () => {
-    const { fn } = fakeFetch([json({ id: 'a', version: '1', trashed: true }), json({ error: { message: 'File not found' } }, 404)]);
-    const api = new DriveApi(async () => 't', fn);
-    expect(await api.getMeta('a')).toBeNull();
-    expect(await api.getMeta('b')).toBeNull();
-  });
-
-  it('reconhece o quadro do tempo do Rabisco e migra arquivo e pasta', async () => {
+  it('lista tudo, página por página, inclusive lixeira e quadros do tempo do Rabisco', async () => {
     const { fn, calls } = fakeFetch([
-      json({ id: 'a', version: '5', trashed: false, appProperties: { rabisco: 'board' }, parents: ['p1'] }),
-      json({ id: 'a' }),
-      json({ name: 'Rabisco' }),
-      json({ id: 'p1' }),
-      json({ id: 'b', version: '2', trashed: false, appProperties: { draw4fun: 'board' }, parents: ['p1'] }),
+      json({
+        nextPageToken: 'mais',
+        files: [{ id: 'p', name: 'Trabalho', parents: ['raiz'], appProperties: { draw4fun: 'workspace', draw4funId: 'w1' } }],
+      }),
+      json({
+        files: [
+          { id: 'a', name: 'Meu quadro.rabisco', md5Checksum: 'h', trashed: true, modifiedTime: '1970-01-01T00:00:01Z', appProperties: { rabisco: 'board' } },
+        ],
+      }),
     ]);
-    const api = new DriveApi(async () => 't', fn);
-    expect(await api.getMeta('a')).toEqual({ id: 'a', version: '5', legacy: true, parents: ['p1'] });
-    await api.migrateLegacy('a', 'Meu quadro.draw4fun', ['p1']);
-    expect(calls[1]?.init.method).toBe('PATCH');
-    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({
-      name: 'Meu quadro.draw4fun',
-      appProperties: { draw4fun: 'board', rabisco: null },
+    const items = await new DriveApi(async () => 't', fn).list();
+    expect(items).toMatchObject([
+      { id: 'p', kind: 'workspace', appId: 'w1', name: 'Trabalho', parent: 'raiz', trashed: false },
+      { id: 'a', kind: 'board', appId: null, name: 'Meu quadro', hash: 'h', trashed: true, modified: 1000 },
+    ]);
+    expect(new URL(calls[0]?.url ?? '').searchParams.get('q')).not.toContain('trashed');
+    expect(new URL(calls[1]?.url ?? '').searchParams.get('pageToken')).toBe('mais');
+  });
+
+  it('muda nome, pasta e lixeira, e tira a marca antiga', async () => {
+    const { fn, calls } = fakeFetch([json({ id: 'a' })]);
+    await new DriveApi(async () => 't', fn).change('a', {
+      kind: 'board', appId: 'q1', name: 'Novo', trashed: false, parent: 'p2', currentParent: 'p1',
     });
-    expect(calls[3]?.url).toContain('/files/p1?');
-    expect(calls[3]?.init.body).toBe('{"name":"draw4fun"}');
-    expect(await api.getMeta('b')).toMatchObject({ legacy: false });
-  });
-
-  it('401 vira erro de autenticação; outros erros levam a mensagem do Drive', async () => {
-    const { fn } = fakeFetch([json({ error: { message: 'Invalid Credentials' } }, 401), json({ error: { message: 'Rate limit' } }, 403)]);
-    const api = new DriveApi(async () => 't', fn);
-    await expect(api.findFolder()).rejects.toBeInstanceOf(DriveAuthError);
-    const err = await api.findFolder().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(DriveError);
-    expect((err as DriveError).status).toBe(403);
-    expect((err as DriveError).message).toBe('Rate limit');
-  });
-
-  it('lista os quadros da pasta pela marca, do mais recente para o mais antigo', async () => {
-    const { fn, calls } = fakeFetch([json({ files: [{ id: 'q1', name: 'a', version: '1', modifiedTime: 't' }] })]);
-    const boards = await new DriveApi(async () => 't', fn).findBoards('pasta1');
-    expect(boards.map((b) => b.id)).toEqual(['q1']);
     const url = new URL(calls[0]?.url ?? '');
-    expect(url.searchParams.get('q')).toContain("'pasta1' in parents");
-    expect(url.searchParams.get('q')).toContain("key='draw4fun' and value='board'");
-    expect(url.searchParams.get('q')).toContain("key='rabisco' and value='board'");
-    expect(url.searchParams.get('orderBy')).toBe('modifiedTime desc');
+    expect(url.searchParams.get('addParents')).toBe('p2');
+    expect(url.searchParams.get('removeParents')).toBe('p1');
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+      name: 'Novo.draw4fun',
+      trashed: false,
+      appProperties: { draw4fun: 'board', draw4funId: 'q1', rabisco: null },
+    });
+  });
+
+  it('apagado de vez conta como inexistente; na lixeira, não', async () => {
+    const { fn } = fakeFetch([json({}, 404), json({ id: 'a', trashed: true, md5Checksum: 'h' })]);
+    const api = new DriveApi(async () => 't', fn);
+    expect(await api.inspect('a')).toBeNull();
+    expect(await api.inspect('a')).toEqual({ trashed: true, hash: 'h' });
+  });
+
+  it('401 tenta de novo com token renovado; insistindo, pede para entrar', async () => {
+    const { fn, calls } = fakeFetch([json({}, 401), json({ files: [] }), json({}, 401), json({}, 401)]);
+    const api = new DriveApi(async (renew) => (renew ? 'novo' : 'velho'), fn);
+    expect(await api.findFolder()).toBeNull();
+    expect(header(calls[1], 'Authorization')).toBe('Bearer novo');
+    await expect(api.findFolder()).rejects.toBeInstanceOf(DriveAuthError);
+  });
+
+  it('outros erros levam a mensagem do Drive', async () => {
+    const { fn } = fakeFetch([json({ error: { message: 'cota cheia' } }, 403)]);
+    const e = await new DriveApi(async () => 't', fn).findFolder().catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(DriveError);
+    expect(e).toMatchObject({ message: 'cota cheia', status: 403 });
   });
 });

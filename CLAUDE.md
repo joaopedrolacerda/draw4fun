@@ -9,7 +9,7 @@ Interface e textos em português do Brasil.
 |---|---|
 | `core/` | Crate Rust `draw4fun-core`: modelo do documento, geometria, traço de esboço, JSON e merge. Sem dependência de plataforma. |
 | `core-wasm/` | Ponte wasm-bindgen para a web. Só traduz tipos; regra nenhuma aqui. |
-| `web/` | Site: Vite + Svelte 5 + TypeScript. O canvas usa Canvas 2D. |
+| `web/` | Site: Vite + Svelte 5 + TypeScript. O canvas usa Canvas 2D. Em `web/server/`, o login com Google (Node, sem dependências). |
 | `obsidian/` | Plugin do Obsidian (só desktop): monta o `App.svelte` da web numa aba e salva em arquivos `.draw4fun` do vault. |
 | `fixtures/` | JSON de exemplo lido pelos testes do Rust e do TS. |
 
@@ -27,8 +27,11 @@ Ordem do projeto: web primeiro, com login Google e sincronização no Drive; dep
 - Cor de fundo (botão quadradinho na barra: branco, preto, amarelo; lista em `lib/background.ts`): fica no arquivo, em `background {color, version, nonce}`, e o merge decide como nos elementos (versão maior, depois nonce). Não entra no desfazer. A tinta guardada não muda: só na hora de desenhar (`displayInk`), tinta quase preta vira clara no fundo escuro e tinta quase branca vira escura no claro. Imagens (e diagramas inseridos como imagem) não são adaptados; diagramas como elementos usam a tinta e se adaptam.
 - Copiar como PNG (botão na seleção ou Shift+Alt+C): o `Renderer.renderToPng` desenha só os selecionados num canvas à parte (com a cor de fundo do quadro, escala 2, margem 16, no máximo 8192 px de lado; contas em `lib/exportImage.ts`) e a imagem vai para a área de transferência como promessa dentro do `ClipboardItem`, ainda no clique, porque o Safari só aceita assim.
 - Desfazer/refazer fica no núcleo (`core/src/history.rs`). Toda operação que muda um elemento chama `record` antes de mudar; o editor chama `endStep` ao fim de cada gesto, então um gesto inteiro vira um passo. Desfazer grava o conteúdo antigo como mudança nova (versão maior), para o merge não confundir com uma cópia velha. Operação nova no `Board` que muda elemento precisa chamar `record`/`record_new`.
-- Drive: escopo `drive.file`, login por redirecionamento no navegador (token de ~1 h no `sessionStorage`, sem servidor). Não use o login por pop-up do Google Identity Services: a política de segurança da página do Google faz a biblioteca avisar "janela fechada" com a janela aberta e o login trava. O ID do cliente vem de `VITE_GOOGLE_CLIENT_ID` em `web/.env.local` (fora do git); sem ele, o Drive fica escondido. Roteiro do Google Cloud no README.
-- Mudança vinda do Drive entra por `editor.mergeRemote` (evento `onRemoteChange`), que não marca o quadro como mudado localmente: senão cada download viraria um novo envio.
+- Quadros e espaços (`web/src/lib/boards/store.ts`): o IndexedDB é a única verdade do aparelho. Abas e Drive nunca trocam conteúdo direto; toda gravação passa por `save`/`applyRemote`, que junta com o que está guardado pelo merge do núcleo na mesma transação. `rev` diferente de `sentRev` é conteúdo a enviar; `metaDirty` é nome, espaço ou lixeira a enviar. Não grave conteúdo por fora disso: é o que impede uma aba de apagar a outra.
+- Ids fixos: espaço `pessoal` e quadro `principal` (o quadro único de antes). Assim aparelhos diferentes concordam sem combinar. Conteúdo ilegível, local ou do Drive, nunca é sobrescrito.
+- Mudança vinda de outra aba ou do Drive entra por `mergeStored` no `App.svelte`, que não marca o quadro como mudado: senão as abas ficariam regravando uma à outra. Compare conteúdos com `sameContent`, nunca pelo texto (a ordem dos elementos varia).
+- Drive: escopo `drive.file`. Cada espaço é uma pasta dentro de "draw4fun" e cada quadro um arquivo, achados pelas marcas `draw4fun` e `draw4funId`, não pelo nome. A lixeira é a do Drive (30 dias).
+- Login: o servidor (`web/server/`) troca o código do Google e guarda o refresh token num cookie `HttpOnly` cifrado; a página só pede tokens de acesso em `/api/auth/token`. Só 401 quer dizer "entre de novo"; o resto é passageiro. O ID do cliente vem de `VITE_GOOGLE_CLIENT_ID` e o segredo de `GOOGLE_CLIENT_SECRET` (sem `VITE_`, para nunca ir ao site). Não use pop-up: a política de segurança da página do Google trava o login.
 - Seta é uma lista de pontos (`points: [[x, y], ...]`, ponta no último): a ferramenta faz setas retas de dois pontos; mais pontos fazem dobras. Boneco (`figure`) é uma caixa onde o núcleo desenha cabeça, tronco, braços e pernas.
 - Diagramas usam a biblioteca oficial do Mermaid (`web/src/lib/mermaid.ts`), baixada só quando a janela de diagrama abre, com rótulos em SVG puro (`htmlLabels: false`) e fonte Kalam. A configuração do Mermaid é global, então os desenhos passam por uma fila (`renderSvg`), cada um com o seu visual. Os modelos (fluxograma, sequência, classes, estados, entidade-relacionamento) ficam em `TEMPLATES`.
   - Padrão, elementos editáveis (`renderMermaidShapes`): SVG em visual `classic`, posto fora da tela e transparente (com `visibility: hidden` tudo pareceria escondido), lido por `extractShapes` em `lib/diagramShapes.ts`. Retângulo com borda vira `rectangle`; caminhos, polígonos, círculos e linhas viram `arrow` (com `head` quando o `marker-end` é de seta, senão `head: false`, que é só a linha); `text` vira texto, uma linha por `tspan` filho. Fora: `defs`/`marker`, retângulos só com preenchimento (fundo de rótulo) e formas só com preenchimento maiores que 30 px. `dedupe` tira traços repetidos (o Mermaid desenha contornos em dobro ou em pedaços). `Editor.insertDiagram` encaixa tudo no centro da tela, com a tinta atual, num passo só do desfazer e já selecionado.
@@ -61,7 +64,7 @@ Rust fica em `~/.cargo/bin` (`export PATH="$HOME/.cargo/bin:$PATH"` se faltar).
   - `npm test` e `npm run check`, como na web.
   - `npm run build`: gera `obsidian/dist/` (`main.js`, `styles.css`, `manifest.json`).
   - `npm run test:e2e`: depois do build, roda o `main.js` no Chrome instalado, com a API do Obsidian imitada (`e2e/fakeObsidian.js`).
-- Produção: `Dockerfile` na raiz (Rust → WASM, Vite, Caddy servindo `web/dist` na porta `$PORT`), usado pelo Railway. Versões do wasm-pack e do wasm-bindgen-cli ficam fixas no Dockerfile; ao subir o `wasm-bindgen` no `Cargo.lock`, suba lá também.
+- Produção: `Dockerfile` na raiz (Rust → WASM, Vite, Caddy servindo `web/dist` na porta `$PORT` e repassando `/api` ao Node, que inicia o Caddy), usado pelo Railway. Versões do wasm-pack e do wasm-bindgen-cli ficam fixas no Dockerfile; ao subir o `wasm-bindgen` no `Cargo.lock`, suba lá também.
 - O WASM gerado vai para `web/src/lib/core/pkg/`, fora do git. Ele sai de `scripts/build-wasm.sh`.
 
 ## Arquitetura da web
@@ -74,12 +77,15 @@ web/src/lib/selection moldura de seleção e alças de redimensionar (editor e r
 web/src/lib/camera  câmera do canvas infinito (tela <-> mundo, zoom em torno de um ponto)
 web/src/lib/path    decodifica o caminho achatado que vem do Rust
 web/src/lib/renderer desenha no Canvas 2D, com cache de Path2D por versão do elemento; também exporta selecionados como PNG
-web/src/lib/storage IndexedDB + salvamento automático com atraso + cópia de emergência síncrona ao fechar a aba
+web/src/lib/boards  quadros e espaços no IndexedDB (store), contas de conteúdo pelo núcleo (content)
+web/src/lib/storage salvamento automático com atraso + cópia de emergência síncrona ao fechar a aba
 web/src/lib/images  imagens: leitura (upload, colar, arrastar), redução das grandes, chave pelo conteúdo
-web/src/lib/drive/  Google Drive: api (REST v3), auth (login por redirecionamento), sync (motor), controller (quando sincronizar)
+web/src/lib/drive/  Google Drive: api (REST v3), auth (token pelo servidor), sync (motor: espaços, quadros e conteúdo), controller (quando sincronizar)
 web/src/lib/mermaid  Mermaid -> SVG (elementos editáveis ou imagem), modelos dos 5 tipos de diagrama
 web/src/lib/plainDiagram  texto simples em português -> código Mermaid (fluxograma ou sequência)
 web/src/lib/diagramShapes  lê o SVG do Mermaid e devolve caixas, linhas, setas e textos
+web/server/          login com Google: auth (rotas), node (adaptador), main (produção)
+web/src/components/BoardsPanel  painel de quadros, espaços e lixeira
 web/src/components/DiagramDialog  janela de diagrama: código Mermaid com prévia ao vivo
 web/src/App.svelte  liga tudo: canvas, barra de ferramentas, zoom, status
 ```

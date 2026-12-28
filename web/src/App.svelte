@@ -1,14 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon, { type IconName } from './components/Icon.svelte';
+  import BoardsPanel from './components/BoardsPanel.svelte';
   import DriveMenu from './components/DriveMenu.svelte';
   import LibraryPanel from './components/LibraryPanel.svelte';
   import DiagramDialog from './components/DiagramDialog.svelte';
   import { DriveApi } from './lib/drive/api';
-  import { RedirectAuth } from './lib/drive/auth';
+  import { ServerAuth } from './lib/drive/auth';
   import { DriveController, localFlag, type DriveUiState } from './lib/drive/controller';
-  import { localSyncStateStore } from './lib/drive/sync';
-  import { worldToScreen, type Camera, type Vec } from './lib/camera';
+  import { type BoardMeta, BoardStore, DEFAULT_WORKSPACE, FIRST_BOARD_NAME, type Workspace } from './lib/boards/store';
+  import { initialCamera, worldToScreen, type Camera, type Vec } from './lib/camera';
   import { boardFromJson, isClipboard, loadCore, newBoard } from './lib/core';
   import { Editor, INK_COLORS, LABEL_FONT_SIZE, type PointerInput, type TextRequest, type Tool } from './lib/editor';
   import type { BoardHost } from './lib/host';
@@ -19,7 +20,7 @@
   import type { DiagramShape } from './lib/diagramShapes';
   import { BLANK_DIAGRAM, TEMPLATES, type DiagramInsert } from './lib/mermaid';
   import { BLANK_PLAIN } from './lib/plainDiagram';
-  import { Autosaver, EmergencyBackup, IndexedDbStore, type SaveStatus } from './lib/storage';
+  import { Autosaver, EmergencyBackup, type SaveStatus } from './lib/storage';
   import { DEFAULT_FONT_SIZE, FONT_FAMILY, LINE_HEIGHT, fontString, measureText, type TextSize } from './lib/text';
 
   /** Só dentro de outro programa (plugin do Obsidian): ele guarda o arquivo no lugar do navegador. */
@@ -77,6 +78,17 @@
   let driveDetail = $state<string | null>(null);
   let driveFolderUrl = $state<string | null>(null);
   let drive: DriveController | null = null;
+  /** Há mudança que ainda não foi para o Drive. */
+  let unsent = $state(false);
+  /** Parado, com mudança esperando: precisa ficar visível, para ninguém achar que está salvo lá. */
+  const driveStuck = $derived(
+    driveAvailable && (driveState === 'needs-auth' || (unsent && (driveState === 'error' || driveState === 'offline'))),
+  );
+  let workspaces = $state.raw<Workspace[]>([]);
+  let boards = $state.raw<BoardMeta[]>([]);
+  let currentId = $state<string | null>(null);
+  let boardsOpen = $state(false);
+  const currentBoard = $derived(boards.find((b) => b.id === currentId));
   let canRedo = $state(false);
   /** Painel de bibliotecas aberto. */
   let libraryOpen = $state(false);
@@ -93,6 +105,10 @@
 
   let editor: Editor | null = null;
   let autosaver: Autosaver | null = null;
+  /** Quadros deste navegador; `null` num hospedeiro ou se o navegador não deixa guardar. */
+  let store: BoardStore | null = null;
+  /** Onde cada quadro foi deixado (posição e zoom), enquanto a página está aberta. */
+  const cameras = new Map<string, Camera>();
   let renderer = new Renderer(() => requestDraw());
   /** Trocando o quadro por um conteúdo que já está no arquivo: não é mudança a gravar. */
   let replacing = false;
@@ -253,36 +269,178 @@
   // --- Google Drive ------------------------------------------------------
 
   function startDrive(): void {
-    if (!googleClientId || !driveAvailable || !editor) return;
-    const auth = new RedirectAuth(googleClientId);
-    // Se a página acabou de voltar do Google, guarda o acesso (ou mostra o erro).
+    if (!driveAvailable || !store) return;
+    const auth = new ServerAuth();
     const back = auth.completeRedirect();
     if (back && !back.ok) notice = back.error;
     drive = new DriveController({
       auth,
-      drive: new DriveApi(() => auth.token()),
-      getJson: () => editor?.board.toJson() ?? '',
-      mergeRemote: (json) => editor?.mergeRemote(json),
-      stateStore: localSyncStateStore(),
+      drive: new DriveApi((renew) => auth.token(renew)),
+      store,
+      flush: async () => {
+        if (autosaver?.hasPending) await autosaver.flush();
+      },
       connectedFlag: localFlag(),
       onState: (state, detail) => {
         driveState = state;
         driveDetail = detail ?? null;
         driveFolderUrl = drive?.folderUrl ?? null;
-        if (detail && (state === 'off' || state === 'needs-auth')) notice = detail;
       },
     });
-    void drive.start();
+    void drive.start(back?.ok);
   }
 
-  function connectDrive(mode: 'consent' | 'silent'): void {
+  async function connectDrive(): Promise<void> {
     commitText();
     // A página vai para o Google e volta: grava o desenho antes de sair.
-    if (editor) {
-      emergencyBackup.write(editor.board.toJson());
-      void autosaver?.flush();
+    if (editor && currentId) emergencyBackup.write(currentId, editor.board.toJson());
+    await autosaver?.flush();
+    void drive?.connect();
+  }
+
+  // --- Quadros e espaços ---------------------------------------------------
+
+  const LAST_BOARD_KEY = 'draw4fun:quadro-aberto';
+
+  /** Cada aba lembra o seu quadro; uma aba nova abre o último usado. */
+  function rememberBoard(id: string): void {
+    try {
+      sessionStorage.setItem(LAST_BOARD_KEY, id);
+      localStorage.setItem(LAST_BOARD_KEY, id);
+    } catch {
+      // Sem armazenamento: abre o mexido por último.
     }
-    void drive?.connect(mode);
+  }
+  function lastBoard(): string | null {
+    try {
+      return sessionStorage.getItem(LAST_BOARD_KEY) ?? localStorage.getItem(LAST_BOARD_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  async function refreshBoards(): Promise<void> {
+    if (!store) return;
+    unsent = await store.hasUnsent();
+    workspaces = await store.workspaces();
+    // Por último e sem espera depois: a checagem abaixo precisa da lista mais nova.
+    boards = await store.boards();
+    // O quadro aberto foi para a lixeira (por aqui, em outra aba ou no Drive).
+    if (currentId && !switching && currentBoard?.deletedAt !== null) await openAnother();
+  }
+
+  /** Põe na tela um conteúdo que já está guardado, sem marcar como mudança. */
+  function showBoard(board: ReturnType<typeof newBoard>, id: string): void {
+    if (!editor) return;
+    if (currentId) cameras.set(currentId, { ...editor.camera });
+    editing = null;
+    renderer = new Renderer(() => requestDraw());
+    replacing = true;
+    try {
+      editor.replaceBoard(board);
+    } finally {
+      replacing = false;
+    }
+    editor.camera = cameras.get(id) ?? initialCamera();
+    currentId = id;
+    rememberBoard(id);
+    requestDraw();
+  }
+
+  let switching = false;
+
+  /** Troca o quadro aberto. Devolve `false` se ele não pôde ser lido (e nada muda). */
+  async function openBoardById(id: string): Promise<boolean> {
+    if (!store || !editor || switching) return false;
+    if (id === currentId) return true;
+    switching = true;
+    try {
+      commitText();
+      const content = await store.content(id);
+      if (!content) return false;
+      const board = openBoard(content.json);
+      // O que foi desenhado até este instante é do quadro que está saindo.
+      while (autosaver?.hasPending) await autosaver.flush();
+      if (status === 'error') {
+        board.free();
+        notice = 'O quadro atual não pôde ser salvo, então não trocamos de quadro.';
+        return false;
+      }
+      showBoard(board, id);
+      return true;
+    } catch (err) {
+      console.error(err);
+      notice = 'Este quadro não pôde ser aberto. O arquivo dele não foi alterado.';
+      return false;
+    } finally {
+      switching = false;
+    }
+  }
+
+  /** O aberto deixou de existir: abre o mexido por último, ou um novo. */
+  async function openAnother(): Promise<void> {
+    for (const b of boards) {
+      if (b.deletedAt === null && b.id !== currentId && (await openBoardById(b.id))) return;
+    }
+    if (store) await openBoardById((await store.createBoard(DEFAULT_WORKSPACE, FIRST_BOARD_NAME)).id);
+  }
+
+  /** Mudança na lista: faz, e manda para o Drive. */
+  async function changeBoards(run: (s: BoardStore) => Promise<unknown>): Promise<void> {
+    if (!store) return;
+    try {
+      await run(store);
+      drive?.localChange();
+    } catch (err) {
+      console.error(err);
+      notice = 'Não foi possível guardar essa mudança neste navegador.';
+    }
+  }
+
+  async function createBoard(workspaceId: string): Promise<void> {
+    await changeBoards(async (s) => {
+      const names = new Set(boards.map((b) => b.name));
+      let name = 'Novo quadro';
+      for (let n = 2; names.has(name); n++) name = `Novo quadro ${n}`;
+      await openBoardById((await s.createBoard(workspaceId, name)).id);
+    });
+  }
+
+  async function createWorkspace(): Promise<string> {
+    let id = '';
+    await changeBoards(async (s) => {
+      id = (await s.createWorkspace('Novo espaço')).id;
+      await refreshBoards();
+    });
+    return id;
+  }
+
+  async function duplicateBoard(id: string): Promise<void> {
+    if (id === currentId) {
+      commitText();
+      await autosaver?.flush();
+    }
+    await changeBoards(async (s) => openBoardById((await s.duplicateBoard(id)).id));
+  }
+
+  async function deleteWorkspace(id: string): Promise<void> {
+    await changeBoards(async (s) => {
+      if (!(await s.deleteWorkspace(id))) notice = 'Só dá para apagar um espaço vazio. Mova ou apague os quadros dele antes.';
+    });
+  }
+
+  /** Outra aba ou o Drive mudou o quadro aberto: junta com o que está na tela. */
+  async function mergeStored(id: string): Promise<void> {
+    const content = await store?.content(id);
+    if (!content?.json || !editor || id !== currentId) return;
+    replacing = true;
+    try {
+      editor.mergeRemote(content.json);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      replacing = false;
+    }
   }
 
   // --- Imagens -----------------------------------------------------------
@@ -735,7 +893,6 @@
     // A janela de verdade do quadro: o hospedeiro pode abrir abas em janelas separadas.
     const win = root?.ownerDocument.defaultView ?? window;
     let disposed = false;
-    const store = host ? null : new IndexedDbStore();
 
     const resize = () => {
       if (!canvas) return;
@@ -752,16 +909,19 @@
 
     const flush = () => {
       commitText();
-      if (!autosaver?.hasPending || !editor) return;
+      const id = currentId;
+      if (!autosaver?.hasPending || !editor || !id) return;
       // Gravação síncrona primeiro: o navegador pode cortar a do IndexedDB no fechamento.
-      emergencyBackup.write(editor.board.toJson());
+      emergencyBackup.write(id, editor.board.toJson());
       void autosaver.flush().then(() => {
-        if (!autosaver?.hasPending) emergencyBackup.clear();
+        if (!autosaver?.hasPending && status === 'saved') emergencyBackup.clear(id);
       });
     };
     const onHidden = () => {
-      if (document.visibilityState === 'hidden') flush();
-      else void drive?.syncNow();
+      if (document.visibilityState === 'hidden') {
+        flush();
+        drive?.hurry();
+      } else void drive?.syncNow();
     };
     const syncDrive = () => void drive?.syncNow();
     win.addEventListener('pointerdown', onWindowPointerDown);
@@ -779,35 +939,54 @@
     // Safari no iPad: sem isso, a pinça dá zoom na página em vez do canvas.
     document.addEventListener('gesturestart', stopGesture);
 
-    /** O desenho guardado neste navegador, ou um novo. */
-    const loadSaved = async () => {
-      let board = newBoard();
-      if (!store) return board;
-      try {
-        // Cópia de emergência de um fechamento com mudança pendente vale mais que o IndexedDB.
-        const rescued = emergencyBackup.read();
-        if (rescued) {
-          await store.save(rescued);
-          emergencyBackup.clear();
+    /** Junta aos quadros as cópias de emergência de fechamentos com mudança pendente. */
+    const rescue = async (s: BoardStore) => {
+      for (const { boardId, json } of emergencyBackup.readAll()) {
+        try {
+          if (await s.content(boardId)) await s.save(boardId, json);
+          else await s.createBoard(DEFAULT_WORKSPACE, 'Quadro recuperado', json);
+        } catch (err) {
+          console.error(err);
+          await s.keepCopy(json);
         }
-        const saved = await store.load();
-        if (saved) {
+        emergencyBackup.clear(boardId);
+      }
+    };
+
+    /** O último quadro aberto que der para ler; se nenhum der, um novo. */
+    const loadSaved = async () => {
+      const s = new BoardStore({
+        onBlocked: () => (notice = 'O draw4fun foi atualizado. Feche as outras abas dele para continuar.'),
+      });
+      try {
+        await rescue(s);
+        const wanted = lastBoard();
+        const live = (await s.boards()).filter((b) => b.deletedAt === null);
+        live.sort((a, b) => Number(b.id === wanted) - Number(a.id === wanted));
+        let opened: { id: string; board: ReturnType<typeof newBoard> } | null = null;
+        for (const b of live) {
           try {
-            board.free();
-            board = boardFromJson(saved);
+            opened = { id: b.id, board: openBoard((await s.content(b.id))?.json ?? '') };
+            break;
           } catch (err) {
-            // Não sobrescreve um arquivo que não conseguimos ler: guarda uma cópia antes.
-            board = newBoard();
-            await store.save(saved, `ilegivel-${Date.now()}`);
-            notice = 'O desenho salvo não pôde ser aberto. Uma cópia foi guardada e começamos um novo.';
+            // Fica guardado como está; só não abre.
+            notice = `O quadro "${b.name}" não pôde ser aberto. O conteúdo dele não foi alterado.`;
             console.error(err);
           }
         }
+        opened ??= { id: (await s.createBoard(DEFAULT_WORKSPACE, FIRST_BOARD_NAME)).id, board: newBoard() };
+        store = s;
+        currentId = opened.id;
+        rememberBoard(opened.id);
+        // Pede ao navegador para não apagar os quadros quando faltar espaço.
+        void navigator.storage?.persist?.().catch(() => {});
+        return opened.board;
       } catch (err) {
+        s.close();
         notice = 'Este navegador não deixou salvar desenhos. O que você fizer agora não vai ficar guardado.';
         console.error(err);
+        return newBoard();
       }
-      return board;
     };
 
     (async () => {
@@ -837,7 +1016,7 @@
           persist();
           canUndo = editor?.canUndo ?? false;
           canRedo = editor?.canRedo ?? false;
-          drive?.localChange();
+          if (!replacing) drive?.localChange();
         },
         onRemoteChange: () => {
           syncBackground();
@@ -855,7 +1034,19 @@
       editor.tool = tool;
       editor.ink = { ...editor.ink, color };
       syncBackground();
-      if (store) autosaver = new Autosaver(store, () => editor?.board.toJson() ?? '', (s) => (status = s));
+      if (store) {
+        const s = store;
+        autosaver = new Autosaver(
+          { save: (json) => (currentId ? s.save(currentId, json) : Promise.resolve()) },
+          () => editor?.board.toJson() ?? '',
+          (next) => (status = next),
+        );
+        s.subscribe(({ contentId }) => {
+          void refreshBoards().catch((err: unknown) => console.error(err));
+          if (contentId && contentId === currentId) void mergeStored(contentId);
+        });
+        await refreshBoards();
+      }
       requestDraw();
       startDrive();
     })();
@@ -869,6 +1060,7 @@
       window.removeEventListener('focus', syncDrive);
       window.removeEventListener('online', syncDrive);
       drive?.dispose();
+      const closing = store;
       win.removeEventListener('pointerdown', onWindowPointerDown);
       win.removeEventListener('keydown', onKeyDown);
       win.removeEventListener('keyup', onKeyUp);
@@ -876,6 +1068,7 @@
       win.removeEventListener('cut', onCut);
       win.removeEventListener('paste', onPaste);
       flush();
+      void autosaver?.flush().finally(() => closing?.close());
       if (host) {
         // A página continua aberta: devolve a memória do quadro.
         cancelAnimationFrame(frame);
@@ -1039,6 +1232,56 @@
       <Icon name="plus" size={16} />
     </button>
   </div>
+
+  {#if !host && currentBoard}
+    <button
+      class="boards-button"
+      aria-label="Quadros"
+      aria-expanded={boardsOpen}
+      title="Quadros e espaços"
+      onclick={() => (boardsOpen = !boardsOpen)}
+    >
+      <Icon name="menu" size={18} />
+      <span>{currentBoard.name}</span>
+    </button>
+    {#if boardsOpen}
+      <BoardsPanel
+        {workspaces}
+        {boards}
+        {currentId}
+        onOpen={(id) => void openBoardById(id)}
+        onCreateBoard={(ws) => void createBoard(ws)}
+        onCreateWorkspace={createWorkspace}
+        onRenameBoard={(id, name) => void changeBoards((s) => s.renameBoard(id, name))}
+        onRenameWorkspace={(id, name) => void changeBoards((s) => s.renameWorkspace(id, name))}
+        onMove={(id, ws) => void changeBoards((s) => s.moveBoard(id, ws))}
+        onDuplicate={(id) => void duplicateBoard(id)}
+        onTrash={(id) => void changeBoards((s) => s.trashBoard(id))}
+        onRestore={(id) => void changeBoards((s) => s.restoreBoard(id))}
+        onDeleteWorkspace={(id) => void deleteWorkspace(id)}
+        onClose={() => (boardsOpen = false)}
+      />
+    {/if}
+  {/if}
+
+  {#if driveStuck}
+    <div class="notice stuck" role="alert">
+      <span>
+        {#if driveState === 'offline'}
+          Sem internet. Suas mudanças estão guardadas neste navegador e vão para o Drive quando a conexão voltar.
+        {:else if driveState === 'needs-auth'}
+          O Drive parou de receber suas mudanças. Elas estão guardadas só neste navegador.
+        {:else}
+          Suas mudanças ainda não foram para o Drive. {driveDetail ?? ''}
+        {/if}
+      </span>
+      {#if driveState === 'needs-auth'}
+        <button onclick={() => void connectDrive()}>Reconectar</button>
+      {:else}
+        <button onclick={() => void drive?.syncNow()}>Tentar agora</button>
+      {/if}
+    </div>
+  {/if}
 
   {#if driveAvailable}
     <DriveMenu
@@ -1445,6 +1688,51 @@
     border-radius: 8px;
     background: var(--paper);
     cursor: pointer;
+  }
+
+  /* Embaixo, para não cobrir o desenho nem outro aviso. */
+  .notice.stuck {
+    top: auto;
+    width: max-content;
+    bottom: calc(max(12px, env(safe-area-inset-bottom)) + 60px);
+    border-color: #f0b48a;
+    background: #fff4e8;
+    color: #7c2d12;
+  }
+
+  .boards-button {
+    position: absolute;
+    top: max(12px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left));
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 48px;
+    max-width: 200px;
+    padding: 0 14px;
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+    font-size: 14px;
+    cursor: pointer;
+  }
+
+  .boards-button:hover {
+    background: #f6f4ef;
+  }
+
+  .boards-button span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Sem espaço ao lado da barra de ferramentas: desce. */
+  @media (max-width: 1240px) {
+    .boards-button {
+      top: calc(max(12px, env(safe-area-inset-top)) + 60px);
+    }
   }
 
   @media (max-width: 520px) {

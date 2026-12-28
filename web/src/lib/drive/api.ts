@@ -6,45 +6,66 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 
 export const FOLDER_NAME = 'draw4fun';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-/** Marca nos arquivos do quadro, para achar os nossos sem depender do nome. */
-const BOARD_PROPERTY = { key: 'draw4fun', value: 'board' } as const;
+/** Marca nos nossos arquivos e pastas, para achar sem depender do nome. */
+const KIND_KEY = 'draw4fun';
+/** Id do quadro ou do espaço, o mesmo em todos os aparelhos. */
+const ID_KEY = 'draw4funId';
 
 // Nomes de quando o app se chamava Rabisco. Quadros e pastas com eles continuam sendo
 // achados e são renomeados na primeira sincronização (mesmo arquivo, mesmo conteúdo).
 export const LEGACY_FOLDER_NAME = 'Rabisco';
 const LEGACY_BOARD_KEY = 'rabisco';
 
-export interface RemoteFile {
+export const BOARD_EXTENSION = '.draw4fun';
+
+export type ItemKind = 'board' | 'workspace';
+
+/** Quadro (arquivo) ou espaço (pasta) no Drive. */
+export interface RemoteItem {
   id: string;
-  /** Número que o Drive aumenta a cada mudança do arquivo (vem como texto). */
-  version: string;
-  /** Quadro ainda com a marca de quando o app se chamava Rabisco (precisa migrar). */
-  legacy?: boolean;
-  /** Pastas onde o arquivo está. */
-  parents?: string[];
+  kind: ItemKind;
+  /** Id no app; `null` em arquivos de antes de haver vários quadros. */
+  appId: string | null;
+  /** Nome sem a extensão. */
+  name: string;
+  parent: string | null;
+  trashed: boolean;
+  /** Hash do conteúdo (vazio em pastas): muda só quando o desenho muda. */
+  hash: string;
+  modified: number;
+  created: number;
 }
 
-export interface RemoteBoard extends RemoteFile {
+export interface SentFile {
+  id: string;
+  hash: string;
+}
+
+export interface ItemChange {
+  kind: ItemKind;
+  appId: string;
   name: string;
-  modifiedTime: string;
+  trashed: boolean;
+  /** Pasta onde deve ficar, e onde está agora. */
+  parent?: string;
+  currentParent?: string | null;
 }
 
 /** O que a sincronização precisa do Drive. A implementação falsa dos testes segue isto. */
 export interface DriveLike {
+  /** Pasta principal do app. */
   findFolder(): Promise<string | null>;
   createFolder(): Promise<string>;
-  /** Quadros na pasta, do modificado mais recentemente para o mais antigo. */
-  findBoards(folderId: string): Promise<RemoteBoard[]>;
-  /** `null` se o arquivo não existe mais ou está na lixeira. */
-  getMeta(fileId: string): Promise<RemoteFile | null>;
+  /** Todos os quadros e espaços do app, inclusive os da lixeira. */
+  list(): Promise<RemoteItem[]>;
+  /** Estado atual de um item; `null` se foi apagado de vez. */
+  inspect(id: string): Promise<{ hash: string; trashed: boolean } | null>;
   download(fileId: string): Promise<string>;
-  create(folderId: string, name: string, json: string): Promise<RemoteFile>;
-  update(fileId: string, json: string): Promise<RemoteFile>;
-  /**
-   * Traz um quadro do tempo do Rabisco para o nome novo: renomeia o arquivo para `name`,
-   * troca a marca e renomeia a pasta "Rabisco" onde ele está.
-   */
-  migrateLegacy(fileId: string, name: string, parents: string[]): Promise<void>;
+  createWorkspace(root: string, name: string, appId: string): Promise<string>;
+  createBoard(folderId: string, name: string, appId: string, json: string): Promise<SentFile>;
+  updateContent(fileId: string, json: string): Promise<SentFile>;
+  /** Muda nome, pasta, marca ou lixeira. */
+  change(id: string, change: ItemChange): Promise<void>;
 }
 
 export class DriveError extends Error {
@@ -69,7 +90,8 @@ type Fetch = typeof fetch;
 
 export class DriveApi implements DriveLike {
   constructor(
-    private getToken: () => Promise<string>,
+    /** `renew`: o Drive recusou o token atual, busque outro. */
+    private getToken: (renew?: boolean) => Promise<string>,
     private fetchFn: Fetch = (...args) => fetch(...args),
   ) {}
 
@@ -96,26 +118,31 @@ export class DriveApi implements DriveLike {
     return res.id;
   }
 
-  async findBoards(folderId: string): Promise<RemoteBoard[]> {
-    const q =
-      `'${folderId}' in parents and trashed=false and (` +
-      `appProperties has { key='${BOARD_PROPERTY.key}' and value='${BOARD_PROPERTY.value}' } or ` +
-      `appProperties has { key='${LEGACY_BOARD_KEY}' and value='${BOARD_PROPERTY.value}' })`;
-    const res = await this.json<{ files: RemoteBoard[] }>(
-      `${API}/files?${params({ q, orderBy: 'modifiedTime desc', fields: 'files(id,name,version,modifiedTime)', spaces: 'drive' })}`,
-    );
-    return res.files;
+  async list(): Promise<RemoteItem[]> {
+    const has = (key: string, value: string) => `appProperties has { key='${key}' and value='${value}' }`;
+    const q = [has(KIND_KEY, 'board'), has(KIND_KEY, 'workspace'), has(LEGACY_BOARD_KEY, 'board')].join(' or ');
+    const items: RemoteItem[] = [];
+    let pageToken: string | undefined;
+    do {
+      const page = await this.json<{ files: RawFile[]; nextPageToken?: string }>(
+        `${API}/files?${params({
+          q,
+          pageSize: '1000',
+          fields: 'nextPageToken,files(id,name,parents,trashed,md5Checksum,modifiedTime,createdTime,appProperties)',
+          spaces: 'drive',
+          ...(pageToken ? { pageToken } : {}),
+        })}`,
+      );
+      items.push(...page.files.map(toItem));
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    return items;
   }
 
-  async getMeta(fileId: string): Promise<RemoteFile | null> {
+  async inspect(id: string): Promise<{ hash: string; trashed: boolean } | null> {
     try {
-      const res = await this.json<RemoteFile & { trashed: boolean; appProperties?: Record<string, string>; parents?: string[] }>(
-        `${API}/files/${encodeURIComponent(fileId)}?fields=id,version,trashed,appProperties,parents`,
-      );
-      if (res.trashed) return null;
-      const props = res.appProperties ?? {};
-      const legacy = props[LEGACY_BOARD_KEY] === BOARD_PROPERTY.value && props[BOARD_PROPERTY.key] !== BOARD_PROPERTY.value;
-      return { id: res.id, version: res.version, legacy, parents: res.parents ?? [] };
+      const f = await this.json<RawFile>(`${API}/files/${encodeURIComponent(id)}?fields=id,trashed,md5Checksum`);
+      return { hash: f.md5Checksum ?? '', trashed: f.trashed ?? false };
     } catch (e) {
       if (e instanceof DriveError && e.status === 404) return null;
       throw e;
@@ -127,47 +154,66 @@ export class DriveApi implements DriveLike {
     return res.text();
   }
 
-  async create(folderId: string, name: string, json: string): Promise<RemoteFile> {
+  async createWorkspace(root: string, name: string, appId: string): Promise<string> {
+    const res = await this.json<{ id: string }>(`${API}/files?fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [root], appProperties: { [KIND_KEY]: 'workspace', [ID_KEY]: appId } }),
+    });
+    return res.id;
+  }
+
+  async createBoard(folderId: string, name: string, appId: string, json: string): Promise<SentFile> {
     const boundary = `draw4fun-${Math.random().toString(36).slice(2)}`;
     const metadata = {
-      name,
+      name: name + BOARD_EXTENSION,
       mimeType: 'application/json',
       parents: [folderId],
-      appProperties: { [BOARD_PROPERTY.key]: BOARD_PROPERTY.value },
+      appProperties: { [KIND_KEY]: 'board', [ID_KEY]: appId },
     };
     const body =
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
       `--${boundary}\r\nContent-Type: application/json\r\n\r\n${json}\r\n--${boundary}--`;
-    return this.json<RemoteFile>(`${UPLOAD}/files?uploadType=multipart&fields=id,version`, {
-      method: 'POST',
-      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-      body,
-    });
+    return sent(
+      await this.json<RawFile>(`${UPLOAD}/files?uploadType=multipart&fields=id,md5Checksum`, {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body,
+      }),
+    );
   }
 
-  async update(fileId: string, json: string): Promise<RemoteFile> {
-    return this.json<RemoteFile>(`${UPLOAD}/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,version`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: json,
-    });
+  async updateContent(fileId: string, json: string): Promise<SentFile> {
+    return sent(
+      await this.json<RawFile>(`${UPLOAD}/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,md5Checksum`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: json,
+      }),
+    );
   }
 
-  async migrateLegacy(fileId: string, name: string, parents: string[]): Promise<void> {
-    await this.rename(fileId, {
-      name,
-      // `null` apaga a marca antiga.
-      appProperties: { [BOARD_PROPERTY.key]: BOARD_PROPERTY.value, [LEGACY_BOARD_KEY]: null },
-    });
-    for (const parent of parents) {
-      const folder = await this.json<{ name: string }>(`${API}/files/${encodeURIComponent(parent)}?fields=name`);
-      if (folder.name === LEGACY_FOLDER_NAME) await this.rename(parent, { name: FOLDER_NAME });
+  async change(id: string, c: ItemChange): Promise<void> {
+    const move: Record<string, string> = {};
+    if (c.parent && c.parent !== c.currentParent) {
+      move.addParents = c.parent;
+      if (c.currentParent) move.removeParents = c.currentParent;
     }
+    await this.rename(
+      id,
+      {
+        name: c.kind === 'board' ? c.name + BOARD_EXTENSION : c.name,
+        trashed: c.trashed,
+        // `null` apaga a marca do tempo do Rabisco.
+        appProperties: { [KIND_KEY]: c.kind, [ID_KEY]: c.appId, [LEGACY_BOARD_KEY]: null },
+      },
+      move,
+    );
   }
 
-  /** Muda só os metadados (nome, marcas) de um arquivo ou pasta. */
-  private async rename(id: string, metadata: Record<string, unknown>): Promise<void> {
-    await this.json<{ id: string }>(`${API}/files/${encodeURIComponent(id)}?fields=id`, {
+  /** Muda só os metadados (nome, marcas, pasta) de um arquivo ou pasta. */
+  private async rename(id: string, metadata: Record<string, unknown>, query: Record<string, string> = {}): Promise<void> {
+    await this.json<{ id: string }>(`${API}/files/${encodeURIComponent(id)}?${params({ fields: 'id', ...query })}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(metadata),
@@ -180,16 +226,47 @@ export class DriveApi implements DriveLike {
   }
 
   private async request(url: string, init: RequestInit = {}): Promise<Response> {
-    const token = await this.getToken();
-    const res = await this.fetchFn(url, {
-      ...init,
-      headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
-    });
+    const send = (token: string) =>
+      this.fetchFn(url, {
+        ...init,
+        headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
+      });
+    let res = await send(await this.getToken());
+    // Recusado antes da hora: tenta uma vez com um token novo antes de incomodar quem usa.
+    if (res.status === 401) res = await send(await this.getToken(true));
     if (res.ok) return res;
     const message = await errorMessage(res);
     if (res.status === 401) throw new DriveAuthError(message);
     throw new DriveError(message, res.status);
   }
+}
+
+interface RawFile {
+  id: string;
+  name?: string;
+  parents?: string[];
+  trashed?: boolean;
+  md5Checksum?: string;
+  modifiedTime?: string;
+  createdTime?: string;
+  appProperties?: Record<string, string>;
+}
+
+const sent = (f: RawFile): SentFile => ({ id: f.id, hash: f.md5Checksum ?? '' });
+
+function toItem(f: RawFile): RemoteItem {
+  const kind: ItemKind = f.appProperties?.[KIND_KEY] === 'workspace' ? 'workspace' : 'board';
+  return {
+    id: f.id,
+    kind,
+    appId: f.appProperties?.[ID_KEY] ?? null,
+    name: kind === 'board' ? (f.name ?? '').replace(/\.(draw4fun|rabisco)$/, '') : (f.name ?? ''),
+    parent: f.parents?.[0] ?? null,
+    trashed: f.trashed ?? false,
+    hash: f.md5Checksum ?? '',
+    modified: Date.parse(f.modifiedTime ?? '') || 0,
+    created: Date.parse(f.createdTime ?? '') || 0,
+  };
 }
 
 function params(values: Record<string, string>): string {

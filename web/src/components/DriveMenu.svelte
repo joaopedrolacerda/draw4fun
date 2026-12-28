@@ -13,7 +13,7 @@
     status: DriveUiState;
     detail: string | null;
     folderUrl: string | null;
-    onConnect: (mode: 'consent' | 'silent') => void;
+    onConnect: () => void;
     onSync: () => void;
     onDisconnect: () => void;
   } = $props();
@@ -32,7 +32,7 @@
 
   const explanations: Partial<Record<DriveUiState, string>> = {
     offline: 'As mudanças ficam neste navegador e vão para o Drive quando a internet voltar.',
-    'needs-auth': 'O acesso ao Drive dura cerca de 1 hora. As mudanças ficam guardadas aqui até você reconectar.',
+    'needs-auth': 'O Google encerrou o acesso. As mudanças ficam guardadas aqui até você reconectar.',
   };
 
   function close(): void {
@@ -44,12 +44,12 @@
 
 <div class="drive">
   {#if status === 'off'}
-    <button class="action" onclick={() => onConnect('consent')} title="Salvar e sincronizar este quadro no seu Google Drive">
+    <button class="action" onclick={() => onConnect()} title="Salvar e sincronizar seus quadros no seu Google Drive">
       <Icon name="cloud" size={18} />
       {labels.off}
     </button>
   {:else if status === 'needs-auth'}
-    <button class="action warn" onclick={() => onConnect('silent')} title={explanations['needs-auth']}>
+    <button class="action warn" onclick={() => onConnect()} title={explanations['needs-auth']}>
       <Icon name="cloud" size={18} />
       {labels['needs-auth']}
     </button>

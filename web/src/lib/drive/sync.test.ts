@@ -1,339 +1,281 @@
+import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type Board, newBoard } from '../core';
-import { DriveAuthError, type DriveLike, type RemoteBoard, type RemoteFile } from './api';
+import { FakeDrive } from '../../test/fakeDrive';
+import { BoardStore, DEFAULT_WORKSPACE, FIRST_BOARD } from '../boards/store';
+import { boardFromJson, newBoard } from '../core';
+import { DriveAuthError, DriveError } from './api';
 import { NeedsAuthError } from './auth';
-import { SyncEngine, type SyncState, type SyncStatus } from './sync';
+import { SyncEngine, type SyncStatus } from './sync';
 
-/** Drive em memória, compartilhado pelos "aparelhos" do teste. */
-class FakeDrive implements DriveLike {
-  folders: string[] = [];
-  files = new Map<string, { content: string; version: number; parent: string; trashed: boolean; modified: number; legacy?: boolean }>();
-  migrated: string[] = [];
-  calls: string[] = [];
-  failNext: Error | null = null;
-  private seq = 0;
-  private clock = 0;
+afterEach(() => vi.restoreAllMocks());
 
-  private check(call: string) {
-    this.calls.push(call);
-    if (this.failNext) {
-      const e = this.failNext;
-      this.failNext = null;
-      throw e;
-    }
-  }
-
-  async findFolder() {
-    this.check('findFolder');
-    return this.folders[0] ?? null;
-  }
-  async createFolder() {
-    this.check('createFolder');
-    const id = `pasta${++this.seq}`;
-    this.folders.push(id);
-    return id;
-  }
-  async findBoards(folderId: string): Promise<RemoteBoard[]> {
-    this.check('findBoards');
-    return [...this.files.entries()]
-      .filter(([, f]) => f.parent === folderId && !f.trashed)
-      .sort((a, b) => b[1].modified - a[1].modified)
-      .map(([id, f]) => ({ id, name: 'q', version: String(f.version), modifiedTime: String(f.modified) }));
-  }
-  async getMeta(fileId: string): Promise<RemoteFile | null> {
-    this.check('getMeta');
-    const f = this.files.get(fileId);
-    return f && !f.trashed ? { id: fileId, version: String(f.version), legacy: f.legacy ?? false, parents: [f.parent] } : null;
-  }
-  async download(fileId: string) {
-    this.check('download');
-    return this.files.get(fileId)?.content ?? '';
-  }
-  async create(folderId: string, _name: string, json: string): Promise<RemoteFile> {
-    this.check('create');
-    const id = `arq${++this.seq}`;
-    this.files.set(id, { content: json, version: 1, parent: folderId, trashed: false, modified: ++this.clock });
-    return { id, version: '1' };
-  }
-  async migrateLegacy(fileId: string, name: string, parents: string[]): Promise<void> {
-    this.check('migrateLegacy');
-    const f = this.files.get(fileId);
-    if (f) f.legacy = false;
-    this.migrated.push(`${fileId}:${name}:${parents.join(',')}`);
-  }
-  async update(fileId: string, json: string): Promise<RemoteFile> {
-    this.check('update');
-    const f = this.files.get(fileId);
-    if (!f) throw new Error('não existe');
-    f.content = json;
-    f.version += 1;
-    f.modified = ++this.clock;
-    return { id: fileId, version: String(f.version) };
-  }
+function drawing(...xs: number[]): string {
+  const b = newBoard();
+  for (const x of xs) b.addRectangle(x, 0, 10, 10, '#000', 2, 1);
+  const json = b.toJson();
+  b.free();
+  return json;
+}
+function count(json: string | undefined): number {
+  if (!json) return 0;
+  const b = boardFromJson(json);
+  const n = b.visibleIds().length;
+  b.free();
+  return n;
 }
 
-/** Um aparelho: quadro local, estado salvo e motor de sincronização. */
-function device(drive: FakeDrive, saved: SyncState | null = null) {
-  const board = newBoard();
-  let state = saved;
+/** Um aparelho: armazenamento próprio e motor. */
+function device(drive: FakeDrive) {
+  const store = new BoardStore({ factory: new IDBFactory(), channel: null });
   const statuses: { status: SyncStatus; detail?: string }[] = [];
-  const merged = vi.fn();
-  const engine = new SyncEngine({
-    drive,
-    getJson: () => board.toJson(),
-    mergeRemote: (json) => {
-      board.mergeRemote(json);
-      merged();
-    },
-    loadState: () => state,
-    saveState: (s) => (state = s),
-    onStatus: (status, detail) => statuses.push({ status, detail }),
-  });
+  const engine = new SyncEngine({ drive, store, flush: async () => {}, onStatus: (status, detail) => statuses.push({ status, detail }) });
   return {
-    board,
+    store,
     engine,
-    statuses,
-    merged,
-    state: () => state,
-    draw(x: number) {
-      const id = board.addRectangle(x, 0, 10, 10, '#000', 2, 1);
-      engine.markDirty();
-      return id;
-    },
+    sync: () => engine.sync(),
     last: () => statuses.at(-1),
+    draw: (x: number, id = FIRST_BOARD) => store.save(id, drawing(x)),
+    shapes: async (id = FIRST_BOARD) => count((await store.content(id))?.json),
+    board: async (id = FIRST_BOARD) => (await store.boards()).find((b) => b.id === id),
   };
 }
+const writes = (d: FakeDrive) => d.calls.filter((c) => !['findFolder', 'list', 'inspect', 'download'].includes(c));
 
-const boards: Board[] = [];
-afterEach(() => {
-  for (const b of boards.splice(0)) b.free();
-});
-function track<T extends { board: Board }>(d: T): T {
-  boards.push(d.board);
-  return d;
-}
-
-describe('SyncEngine', () => {
-  it('primeira vez: cria a pasta e o arquivo com o quadro local', async () => {
+describe('SyncEngine: conteúdo', () => {
+  it('primeira vez: cria as pastas e o arquivo com o quadro local', async () => {
     const drive = new FakeDrive();
-    const a = track(device(drive));
-    a.draw(0);
-    await a.engine.sync();
-    expect(drive.folders).toHaveLength(1);
-    expect(drive.files.size).toBe(1);
+    const a = device(drive);
+    await a.draw(0);
+    await a.sync();
+    const [file] = drive.boards();
+    expect(file).toMatchObject({ name: 'Meu quadro', appId: FIRST_BOARD });
+    expect(drive.items.get(file?.parent ?? '')).toMatchObject({ kind: 'workspace', name: 'Pessoal', parent: 'raiz' });
+    expect(count(file?.content)).toBe(1);
     expect(a.last()?.status).toBe('synced');
-    expect(a.state()).toMatchObject({ fileId: 'arq2', remoteVersion: '1', dirty: false });
   });
 
-  it('sem mudança, a rodada só confere a versão e não envia nada', async () => {
+  it('sem mudança, só confere a lista', async () => {
     const drive = new FakeDrive();
-    const a = track(device(drive));
-    await a.engine.sync();
+    const a = device(drive);
+    await a.sync();
     drive.calls = [];
-    await a.engine.sync();
-    expect(drive.calls).toEqual(['getMeta']);
+    await a.sync();
+    expect(drive.calls).toEqual(['findFolder', 'list']);
   });
 
-  it('mudança local é enviada na rodada seguinte', async () => {
+  it('edições nos dois aparelhos se juntam e param de ir e vir', async () => {
     const drive = new FakeDrive();
-    const a = track(device(drive));
-    await a.engine.sync();
-    a.draw(0);
-    await a.engine.sync();
-    const content = [...drive.files.values()][0]?.content ?? '';
-    expect(JSON.parse(content).elements).toHaveLength(1);
+    const [a, b] = [device(drive), device(drive)];
+    await a.draw(0);
+    await a.sync();
+    await b.draw(100);
+    await b.sync();
+    await a.draw(200);
+    await a.sync();
+    await b.sync();
+    expect([await a.shapes(), await b.shapes()]).toEqual([3, 3]);
+    drive.calls = [];
+    for (let i = 0; i < 2; i++) await Promise.all([a.sync(), b.sync()]);
+    expect(writes(drive)).toEqual([]);
   });
 
-  it('dois aparelhos: o segundo adota o quadro que já existe e os dois convergem', async () => {
+  it('envio de outro aparelho entre a lista e o envio daqui não se perde', async () => {
     const drive = new FakeDrive();
-    const phone = track(device(drive));
-    const laptop = track(device(drive));
-    const r1 = phone.draw(0);
-    await phone.engine.sync();
-
-    const r2 = laptop.draw(100);
-    await laptop.engine.sync(); // acha o arquivo do celular, junta e envia
-    expect(drive.files.size).toBe(1);
-    expect(new Set(laptop.board.visibleIds())).toEqual(new Set([r1, r2]));
-
-    await phone.engine.sync(); // vê versão nova, baixa e junta
-    expect(new Set(phone.board.visibleIds())).toEqual(new Set([r1, r2]));
-    expect(phone.merged).toHaveBeenCalled();
-  });
-
-  it('edições nos dois lados ao mesmo tempo não se perdem', async () => {
-    const drive = new FakeDrive();
-    const a = track(device(drive));
-    const b = track(device(drive));
-    await a.engine.sync();
-    await b.engine.sync();
-
-    const fromA = a.draw(0);
-    const fromB = b.draw(50);
-    await a.engine.sync();
-    await b.engine.sync(); // b junta o de a e envia os dois
-    await a.engine.sync(); // a recebe o de b
-
-    for (const d of [a, b]) expect(new Set(d.board.visibleIds())).toEqual(new Set([fromA, fromB]));
-  });
-
-  it('apagar em um aparelho apaga no outro', async () => {
-    const drive = new FakeDrive();
-    const a = track(device(drive));
-    const b = track(device(drive));
-    const r = a.draw(0);
-    await a.engine.sync();
-    await b.engine.sync();
-    b.board.remove(r);
-    b.engine.markDirty();
-    await b.engine.sync();
-    await a.engine.sync();
-    expect(a.board.visibleIds()).toEqual([]);
-  });
-
-  it('arquivo apagado no Drive é recriado com o quadro local', async () => {
-    const drive = new FakeDrive();
-    const a = track(device(drive));
-    a.draw(0);
-    await a.engine.sync();
-    const first = a.state()?.fileId ?? '';
-    const f = drive.files.get(first);
-    if (f) f.trashed = true;
-    await a.engine.sync();
-    expect(a.state()?.fileId).not.toBe(first);
-    expect([...drive.files.values()].filter((x) => !x.trashed)).toHaveLength(1);
-  });
-
-  it('token vencido pede para reconectar e guarda a mudança para depois', async () => {
-    const drive = new FakeDrive();
-    const a = track(device(drive));
-    await a.engine.sync();
-    a.draw(0);
-    drive.failNext = new NeedsAuthError();
-    await a.engine.sync();
-    expect(a.last()?.status).toBe('needs-auth');
-    expect(a.engine.hasPendingChanges).toBe(true);
-    await a.engine.sync();
-    expect(a.last()?.status).toBe('synced');
-    expect(a.engine.hasPendingChanges).toBe(false);
-  });
-
-  it('Drive recusando o token também pede para reconectar', async () => {
-    const drive = new FakeDrive();
-    const a = track(device(drive));
-    drive.failNext = new DriveAuthError();
-    await a.engine.sync();
-    expect(a.last()?.status).toBe('needs-auth');
-  });
-
-  it('falha no envio mantém a mudança pendente', async () => {
-    const drive = new FakeDrive();
-    const a = track(device(drive));
-    await a.engine.sync();
-    a.draw(0);
-    const update = drive.update.bind(drive);
-    drive.update = async () => {
-      throw new TypeError('Failed to fetch');
+    const a = device(drive);
+    await a.draw(0);
+    await a.sync();
+    await a.draw(50);
+    const list = drive.list.bind(drive);
+    drive.list = async () => {
+      const items = await list();
+      drive.write(drive.boards()[0]?.id ?? '', drawing(300)); // alguém enviou agora
+      drive.list = list;
+      return items;
     };
-    await a.engine.sync();
-    expect(a.last()?.status).toBe('offline');
-    expect(a.engine.hasPendingChanges).toBe(true);
-    drive.update = update;
-    await a.engine.sync();
-    expect(a.engine.hasPendingChanges).toBe(false);
+    await a.sync();
+    expect(count(drive.boards()[0]?.content)).toBe(3);
+    expect(await a.shapes()).toBe(3);
   });
 
-  it('arquivo ilegível no Drive não é sobrescrito', async () => {
+  it('envia também quadros que não estão abertos', async () => {
     const drive = new FakeDrive();
-    const a = track(device(drive));
-    await a.engine.sync();
-    const id = a.state()?.fileId ?? '';
-    const f = drive.files.get(id);
-    if (f) {
-      f.content = '{"schemaVersion":99,"elements":[]}';
-      f.version += 1;
+    const a = device(drive);
+    const other = await a.store.createBoard(DEFAULT_WORKSPACE, 'Ideias', drawing(0));
+    await a.sync();
+    const b = device(drive);
+    await b.sync();
+    expect(await b.board(other.id)).toMatchObject({ name: 'Ideias' });
+    expect(await b.shapes(other.id)).toBe(1);
+  });
+
+  it('sem internet ou sem login, a mudança espera e vai depois', async () => {
+    const drive = new FakeDrive();
+    const a = device(drive);
+    await a.sync();
+    await a.draw(0);
+    for (const [error, status] of [
+      [new TypeError('Failed to fetch'), 'offline'],
+      [new NeedsAuthError(), 'needs-auth'],
+      [new DriveAuthError(), 'needs-auth'],
+    ] as const) {
+      drive.failNext = error;
+      await a.sync();
+      expect(a.last()?.status).toBe(status);
+      expect(await a.store.hasUnsent()).toBe(true);
     }
-    a.draw(0);
+    await a.sync();
+    expect(a.last()?.status).toBe('synced');
+    expect(count(drive.boards()[0]?.content)).toBe(1);
+  });
+
+  it('quadro ilegível no Drive não é sobrescrito nem trava os outros', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    await a.engine.sync();
-    expect(a.last()).toEqual({ status: 'error', detail: expect.stringMatching(/não pôde ser lido/) });
-    expect(drive.files.get(id)?.content).toBe('{"schemaVersion":99,"elements":[]}');
-    vi.restoreAllMocks();
+    const drive = new FakeDrive();
+    const a = device(drive);
+    await a.sync();
+    const bad = '{"schemaVersion":99,"elements":[]}';
+    const id = drive.boards()[0]?.id ?? '';
+    drive.write(id, bad);
+    await a.draw(0);
+    const other = await a.store.createBoard(DEFAULT_WORKSPACE, 'Outro', drawing(0));
+    await a.sync();
+    expect(drive.items.get(id)?.content).toBe(bad);
+    expect(a.last()).toEqual({ status: 'error', detail: expect.stringMatching(/"Meu quadro".*não pôde ser lido/) });
+    expect(drive.boards().find((b) => b.appId === other.id)).toBeDefined();
   });
 
-  it('mudança feita durante o envio entra numa rodada a mais', async () => {
+  it('pedidos no meio de uma rodada viram uma rodada a mais', async () => {
     const drive = new FakeDrive();
-    const a = track(device(drive));
-    await a.engine.sync();
-    const update = drive.update.bind(drive);
-    let duringUpload = true;
-    drive.update = async (id, json) => {
-      const sent = await update(id, json);
-      if (duringUpload) {
-        duringUpload = false;
-        a.draw(20); // desenhou enquanto o primeiro envio estava no ar
-        void a.engine.sync(); // vários pedidos no meio viram uma rodada só
-        void a.engine.sync();
-      }
-      return sent;
-    };
+    const a = device(drive);
+    const first = a.sync();
+    void a.sync();
+    void a.sync();
+    await first;
+    expect(drive.calls.filter((c) => c === 'list')).toHaveLength(2);
+  });
+});
+
+describe('SyncEngine: quadros e espaços', () => {
+  it('nome, espaço e lixeira passam de um aparelho para o outro', async () => {
+    const drive = new FakeDrive();
+    const [a, b] = [device(drive), device(drive)];
+    await a.sync();
+    await b.sync();
+    const work = await a.store.createWorkspace('Trabalho');
+    await a.store.renameBoard(FIRST_BOARD, 'Planos');
+    await a.store.moveBoard(FIRST_BOARD, work.id);
+    await a.sync();
+    await b.sync();
+    expect((await b.store.workspaces()).map((w) => w.name)).toContain('Trabalho');
+    expect(await b.board()).toMatchObject({ name: 'Planos', workspaceId: work.id });
+
+    await b.store.trashBoard(FIRST_BOARD);
+    await b.sync();
+    await a.sync();
+    expect((await a.board())?.deletedAt).not.toBeNull();
+    await a.store.restoreBoard(FIRST_BOARD);
+    await a.sync();
+    await b.sync();
+    expect((await b.board())?.deletedAt).toBeNull();
+    expect(drive.boards()).toHaveLength(1);
+  });
+
+  it('aparelho novo e vazio não apaga nem renomeia o que há no Drive', async () => {
+    const drive = new FakeDrive();
+    const a = device(drive);
+    await a.draw(0);
+    await a.store.renameBoard(FIRST_BOARD, 'Planos');
+    await a.sync();
+    const fresh = device(drive);
     drive.calls = [];
-    a.draw(0);
-    await a.engine.sync();
-    expect(drive.calls.filter((c) => c === 'update')).toHaveLength(2);
-    const content = [...drive.files.values()][0]?.content ?? '';
-    expect(JSON.parse(content).elements).toHaveLength(2);
-    expect(a.engine.hasPendingChanges).toBe(false);
+    await fresh.sync();
+    expect(writes(drive)).toEqual([]);
+    expect(await fresh.board()).toMatchObject({ name: 'Planos' });
+    expect(await fresh.shapes()).toBe(1);
   });
 
-  it('quadro do tempo do Rabisco é renomeado e continua sendo o mesmo arquivo', async () => {
+  it('na lixeira do Drive com desenho não enviado daqui, o quadro volta', async () => {
     const drive = new FakeDrive();
-    const old = track(device(drive));
-    old.draw(0);
-    await old.engine.sync();
-    const [fileId] = [...drive.files.keys()];
-    const file = drive.files.get(fileId ?? '');
-    if (file) file.legacy = true;
-
-    const b = track(device(drive));
-    await b.engine.sync();
-    expect(drive.migrated).toEqual([`${fileId}:Meu quadro.draw4fun:pasta1`]);
-    expect(drive.files.size).toBe(1);
-    expect(b.board.visibleIds()).toHaveLength(1);
-    expect(b.last()?.status).toBe('synced');
-
-    // Já migrado: não renomeia de novo.
-    await b.engine.sync();
-    expect(drive.migrated).toHaveLength(1);
+    const a = device(drive);
+    await a.sync();
+    const [file] = drive.boards();
+    if (file) file.trashed = true;
+    await a.draw(0);
+    await a.sync();
+    await a.sync();
+    expect((await a.board())?.deletedAt).toBeNull();
+    const live = drive.boards().filter((b) => !b.trashed);
+    expect(live).toHaveLength(1);
+    expect(count(live[0]?.content)).toBe(1);
   });
 
-  it('falha ao renomear o quadro antigo não impede a sincronização', async () => {
+  it('se o Drive não deixa tirar da lixeira, envia o quadro de novo', async () => {
     const drive = new FakeDrive();
-    const old = track(device(drive));
-    old.draw(0);
-    await old.engine.sync();
-    const file = [...drive.files.values()][0];
-    if (file) file.legacy = true;
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    drive.migrateLegacy = async () => {
-      throw new Error('sem permissão');
+    const a = device(drive);
+    await a.draw(0);
+    await a.sync();
+    await a.store.trashBoard(FIRST_BOARD);
+    await a.sync();
+    await a.store.restoreBoard(FIRST_BOARD);
+    drive.change = async () => {
+      throw new DriveError('proibido', 403);
     };
-    const b = track(device(drive));
-    await b.engine.sync();
-    expect(b.board.visibleIds()).toHaveLength(1);
-    expect(b.last()?.status).toBe('synced');
-    warn.mockRestore();
+    await a.sync();
+    await a.sync();
+    expect(drive.boards().filter((b) => !b.trashed && count(b.content) === 1)).toHaveLength(1);
+    expect(a.last()?.status).toBe('synced');
   });
 
-  it('estado salvo continua de onde parou depois de recarregar', async () => {
+  it('apagado de vez no Drive: é enviado de novo; se já estava na lixeira, some', async () => {
     const drive = new FakeDrive();
-    const a = track(device(drive));
-    a.draw(0);
-    await a.engine.sync();
-    const again = track(device(drive, a.state()));
-    drive.calls = [];
-    await again.engine.sync();
-    // Mesmo arquivo, mesma versão e nada pendente: só confere, sem baixar nem enviar.
-    expect(drive.calls).toEqual(['getMeta']);
+    const a = device(drive);
+    const other = await a.store.createBoard(DEFAULT_WORKSPACE, 'Outro', drawing(0));
+    await a.draw(0);
+    await a.sync();
+    await a.store.trashBoard(other.id);
+    await a.sync();
+    for (const f of drive.boards()) drive.items.delete(f.id);
+    await a.sync();
+    expect(drive.boards().map((f) => f.appId)).toEqual([FIRST_BOARD]);
+    expect(await a.board(other.id)).toBeUndefined();
+  });
+
+  it('pasta Pessoal apagada no Drive é recriada', async () => {
+    const drive = new FakeDrive();
+    const a = device(drive);
+    await a.sync();
+    for (const i of drive.items.values()) i.trashed = true;
+    await a.sync();
+    expect([...drive.items.values()].filter((i) => i.kind === 'workspace' && !i.trashed)).toHaveLength(1);
+    expect((await a.store.workspaces())[0]?.deletedAt).toBeNull();
+  });
+
+  it('espaço apagado some no outro aparelho', async () => {
+    const drive = new FakeDrive();
+    const [a, b] = [device(drive), device(drive)];
+    const work = await a.store.createWorkspace('Trabalho');
+    await a.sync();
+    await b.sync();
+    await a.store.deleteWorkspace(work.id);
+    await a.sync();
+    await b.sync();
+    expect((await b.store.workspaces()).find((w) => w.id === work.id)?.deletedAt).not.toBeNull();
+  });
+
+  it('quadro de antes dos espaços continua o mesmo arquivo, agora na pasta Pessoal', async () => {
+    const drive = new FakeDrive();
+    drive.root = 'raiz';
+    const older = drive.put({ name: 'Meu quadro', content: drawing(1, 2) });
+    const id = drive.put({ name: 'Meu quadro', content: drawing(0) });
+    const a = device(drive);
+    await a.draw(100); // já havia desenho neste navegador
+    await a.sync();
+    await a.sync();
+    const file = drive.items.get(id);
+    expect(file?.appId).toBe(FIRST_BOARD);
+    expect(drive.items.get(file?.parent ?? '')?.name).toBe('Pessoal');
+    expect(count(file?.content)).toBe(2);
+    expect(await a.shapes(older)).toBe(2);
+    expect(drive.boards()).toHaveLength(2);
   });
 });

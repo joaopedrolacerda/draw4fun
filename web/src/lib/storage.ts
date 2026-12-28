@@ -1,96 +1,10 @@
-// Salvamento local do desenho aberto. Funciona sem login; o Drive entra numa etapa depois,
-// por cima disto (o arquivo local continua sendo a cópia de trabalho).
+// Gravação automática do quadro aberto e cópia de emergência. Os quadros em si ficam no
+// `BoardStore` (`boards/store.ts`).
+import { FIRST_BOARD } from './boards/store';
 
+/** Onde o `Autosaver` grava. */
 export interface DrawingStore {
-  load(): Promise<string | null>;
-  save(json: string, key?: string): Promise<void>;
-}
-
-const DB_NAME = 'draw4fun';
-/** Banco de quando o app se chamava Rabisco: o conteúdo vem para o novo na primeira abertura. */
-const LEGACY_DB_NAME = 'rabisco';
-const STORE = 'drawings';
-const CURRENT_KEY = 'current';
-
-function openDb(factory: IDBFactory, name: string): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = factory.open(name, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('não abriu o IndexedDB'));
-  });
-}
-
-/** Todos os pares chave/valor guardados (o desenho atual e as cópias de segurança). */
-function readAll(db: IDBDatabase): Promise<[IDBValidKey, unknown][]> {
-  return new Promise((resolve, reject) => {
-    const store = db.transaction(STORE, 'readonly').objectStore(STORE);
-    const keys = store.getAllKeys();
-    const values = store.getAll();
-    values.onsuccess = () => resolve(keys.result.map((k, i) => [k, values.result[i]]));
-    values.onerror = () => reject(values.error ?? new Error('falha ao ler'));
-  });
-}
-
-export class IndexedDbStore implements DrawingStore {
-  private db: Promise<IDBDatabase> | null = null;
-
-  constructor(private factory: IDBFactory = indexedDB) {}
-
-  private open(): Promise<IDBDatabase> {
-    this.db ??= openDb(this.factory, DB_NAME).then(async (db) => {
-      await this.migrateLegacy(db);
-      return db;
-    });
-    return this.db;
-  }
-
-  /**
-   * Se o banco novo está vazio e existe o do tempo do Rabisco, copia tudo para o novo e
-   * apaga o antigo. Uma falha aqui não impede de abrir: só fica sem o desenho antigo.
-   */
-  private async migrateLegacy(db: IDBDatabase): Promise<void> {
-    try {
-      if ((await readAll(db)).length > 0) return;
-      const names = (await this.factory.databases?.())?.map((d) => d.name) ?? [];
-      if (!names.includes(LEGACY_DB_NAME)) return;
-      const legacy = await openDb(this.factory, LEGACY_DB_NAME);
-      const entries = await readAll(legacy);
-      legacy.close();
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE, 'readwrite');
-        for (const [key, value] of entries) tx.objectStore(STORE).put(value, key);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error ?? new Error('falha ao copiar'));
-      });
-      await new Promise<void>((resolve) => {
-        const req = this.factory.deleteDatabase(LEGACY_DB_NAME);
-        // Bloqueado (outra aba com ele aberto) não é erro: o conteúdo já foi copiado.
-        req.onsuccess = req.onerror = req.onblocked = () => resolve();
-      });
-    } catch (e) {
-      console.warn('Não deu para trazer o desenho do banco antigo', e);
-    }
-  }
-
-  async load(): Promise<string | null> {
-    const db = await this.open();
-    return new Promise((resolve, reject) => {
-      const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(CURRENT_KEY);
-      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
-      req.onerror = () => reject(req.error ?? new Error('falha ao ler'));
-    });
-  }
-
-  async save(json: string, key = CURRENT_KEY): Promise<void> {
-    const db = await this.open();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put(json, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error('falha ao salvar'));
-    });
-  }
+  save(json: string): Promise<void>;
 }
 
 export type SaveStatus = 'saved' | 'pending' | 'saving' | 'error';
@@ -148,34 +62,43 @@ export class Autosaver {
 const EMERGENCY_KEY = 'draw4fun:nao-salvo';
 
 /**
- * Cópia de emergência, síncrona, para quando a aba fecha ou recarrega com mudança pendente.
- * O IndexedDB é assíncrono e o navegador pode cortar a gravação no meio do fechamento;
- * o `localStorage` grava na hora. Na próxima abertura, a cópia vale mais que o IndexedDB.
+ * Cópia de emergência de um quadro, síncrona, para quando a aba fecha ou recarrega com mudança
+ * pendente. O IndexedDB é assíncrono e o navegador pode cortar a gravação no meio do fechamento;
+ * o `localStorage` grava na hora. Na próxima abertura, a cópia é juntada ao quadro.
  */
 export class EmergencyBackup {
-  constructor(private storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null = safeLocalStorage()) {}
+  constructor(private storage: Storage | null = safeLocalStorage()) {}
 
   /** Devolve `false` se não coube (o `localStorage` tem poucos MB; imagens grandes podem estourar). */
-  write(json: string): boolean {
+  write(boardId: string, json: string): boolean {
     try {
-      this.storage?.setItem(EMERGENCY_KEY, json);
+      this.storage?.setItem(`${EMERGENCY_KEY}:${boardId}`, json);
       return this.storage !== null;
     } catch {
       return false;
     }
   }
 
-  read(): string | null {
+  /** Todas as cópias deixadas. A chave sem quadro é de quando só havia um. */
+  readAll(): { boardId: string; json: string }[] {
+    const found: { boardId: string; json: string }[] = [];
     try {
-      return this.storage?.getItem(EMERGENCY_KEY) ?? null;
+      for (let i = 0; i < (this.storage?.length ?? 0); i++) {
+        const key = this.storage?.key(i) ?? '';
+        if (key !== EMERGENCY_KEY && !key.startsWith(`${EMERGENCY_KEY}:`)) continue;
+        const json = this.storage?.getItem(key);
+        if (json) found.push({ boardId: key.slice(EMERGENCY_KEY.length + 1) || FIRST_BOARD, json });
+      }
     } catch {
-      return null;
+      // Sem acesso ao armazenamento: não há cópias.
     }
+    return found;
   }
 
-  clear(): void {
+  clear(boardId: string): void {
     try {
-      this.storage?.removeItem(EMERGENCY_KEY);
+      this.storage?.removeItem(`${EMERGENCY_KEY}:${boardId}`);
+      if (boardId === FIRST_BOARD) this.storage?.removeItem(EMERGENCY_KEY);
     } catch {
       // Sem acesso ao armazenamento: não há o que limpar.
     }

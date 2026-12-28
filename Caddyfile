@@ -1,4 +1,4 @@
-# Servidor do site em produção: arquivos estáticos de /srv na porta $PORT.
+# Servidor do site em produção: arquivos estáticos de /srv na porta $PORT e o login em /api.
 {
 	admin off
 	# O Railway cuida do HTTPS na frente; aqui é HTTP simples.
@@ -6,9 +6,19 @@
 }
 
 :{$PORT:8080} {
-	root * /srv
 	encode zstd gzip
-	file_server
+
+	# Login com Google (web/server). O Railway informa o HTTPS neste cabeçalho.
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8081 {
+			header_up X-Forwarded-Proto {header.X-Forwarded-Proto}
+		}
+	}
+
+	handle {
+		root * /srv
+		file_server
+	}
 
 	header {
 		X-Content-Type-Options nosniff

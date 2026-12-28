@@ -1,21 +1,21 @@
-// Junta login, Drive e motor de sincronização, e decide quando sincronizar:
-// alguns segundos depois de cada mudança local, a cada meio minuto, e quando a aba
-// volta ao foco ou a internet volta (a interface chama `syncNow` nesses casos).
+// Junta login e motor de sincronização, e decide quando sincronizar: segundos depois de cada
+// mudança, a cada meio minuto, e quando a aba volta ao foco ou a internet volta (a interface
+// chama `syncNow` nesses casos). O acesso se renova sozinho; só pede para entrar de novo se o
+// Google tiver cancelado.
 
+import type { BoardStore } from '../boards/store';
 import type { DriveLike } from './api';
-import { SyncEngine, type SyncState, type SyncStatus } from './sync';
+import { SyncEngine, type SyncStatus, tabLock } from './sync';
 
 /** Estado mostrado na interface. */
 export type DriveUiState = 'off' | 'connecting' | SyncStatus;
 
 export interface AuthLike {
-  readonly hasValidToken: boolean;
-  connect(mode: 'consent' | 'silent'): Promise<void>;
-  invalidate(): void;
+  connect(): Promise<void>;
   disconnect(): Promise<void>;
 }
 
-/** Lembra entre sessões que este navegador estava conectado (para mostrar "Reconectar"). */
+/** Lembra entre sessões que este navegador está conectado. */
 export interface Flag {
   get(): boolean;
   set(value: boolean): void;
@@ -24,9 +24,8 @@ export interface Flag {
 export interface DriveControllerDeps {
   auth: AuthLike;
   drive: DriveLike;
-  getJson(): string;
-  mergeRemote(json: string): void;
-  stateStore: { load(): SyncState | null; save(state: SyncState): void };
+  store: BoardStore;
+  flush(): Promise<void>;
   connectedFlag: Flag;
   onState(state: DriveUiState, detail?: string): void;
 }
@@ -35,6 +34,8 @@ export class DriveController {
   private engine: SyncEngine;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private poll: ReturnType<typeof setInterval> | null = null;
+  /** O Google cancelou o acesso: para de tentar sozinho até alguém entrar de novo. */
+  private needsAuth = false;
 
   constructor(
     private deps: DriveControllerDeps,
@@ -42,13 +43,12 @@ export class DriveController {
   ) {
     this.engine = new SyncEngine({
       drive: deps.drive,
-      getJson: deps.getJson,
-      mergeRemote: deps.mergeRemote,
-      loadState: deps.stateStore.load,
-      saveState: deps.stateStore.save,
+      store: deps.store,
+      flush: deps.flush,
+      lock: tabLock,
       onStatus: (status, detail) => {
-        if (status === 'needs-auth') deps.auth.invalidate();
-        deps.onState(status, detail);
+        this.needsAuth = status === 'needs-auth';
+        if (deps.connectedFlag.get()) deps.onState(status, detail);
       },
     });
   }
@@ -59,39 +59,28 @@ export class DriveController {
     return id ? `https://drive.google.com/drive/folders/${encodeURIComponent(id)}` : null;
   }
 
-  /**
-   * Ao abrir a página: com login válido (acabou de voltar do Google, ou recarregou dentro
-   * da hora), já sincroniza; senão mostra "Entrar" ou, se já entrou antes, "Reconectar".
-   */
-  async start(): Promise<void> {
-    if (this.deps.auth.hasValidToken) {
-      this.deps.connectedFlag.set(true);
-      this.startPolling();
-      await this.engine.sync();
+  /** Ao abrir a página. `justConnected`: acabou de voltar do login. */
+  async start(justConnected = false): Promise<void> {
+    if (justConnected) this.deps.connectedFlag.set(true);
+    if (!this.deps.connectedFlag.get()) {
+      this.deps.onState('off');
       return;
     }
-    this.deps.onState(this.deps.connectedFlag.get() ? 'needs-auth' : 'off');
-  }
-
-  /** Entra com Google (chame de um clique) e já sincroniza. */
-  async connect(mode: 'consent' | 'silent'): Promise<void> {
-    const was = this.deps.connectedFlag.get();
-    this.deps.onState('connecting');
-    try {
-      await this.deps.auth.connect(mode);
-    } catch (e) {
-      this.deps.onState(was ? 'needs-auth' : 'off', e instanceof Error ? e.message : 'Não foi possível entrar.');
-      return;
-    }
-    this.deps.connectedFlag.set(true);
-    this.startPolling();
+    this.poll ??= setInterval(() => {
+      if (!this.needsAuth) void this.syncNow();
+    }, this.options.pollMs);
     await this.engine.sync();
   }
 
-  /** Houve mudança no desenho local. */
+  /** Entra com Google: a página vai para lá e, na volta, `start` continua. */
+  async connect(): Promise<void> {
+    this.deps.onState('connecting');
+    await this.deps.auth.connect();
+  }
+
+  /** Houve mudança: envia daqui a pouco, juntando as que vierem em seguida. */
   localChange(): void {
-    this.engine.markDirty();
-    if (!this.deps.auth.hasValidToken) return;
+    if (!this.deps.connectedFlag.get() || this.needsAuth) return;
     if (this.debounce !== null) clearTimeout(this.debounce);
     this.debounce = setTimeout(() => {
       this.debounce = null;
@@ -99,31 +88,36 @@ export class DriveController {
     }, this.options.debounceMs);
   }
 
-  /** Sincroniza agora, se houver login válido; sem login, só mostra o estado certo. */
-  async syncNow(): Promise<void> {
-    if (!this.deps.auth.hasValidToken) {
-      if (this.deps.connectedFlag.get()) this.deps.onState('needs-auth');
-      return;
-    }
-    await this.engine.sync();
+  /** A página está saindo de vista: adianta o envio que esperava. */
+  hurry(): void {
+    if (this.debounce === null) return;
+    clearTimeout(this.debounce);
+    this.debounce = null;
+    void this.syncNow();
   }
 
-  /** Sai da conta: revoga o acesso, esquece o arquivo e para de sincronizar. */
+  async syncNow(): Promise<void> {
+    if (this.deps.connectedFlag.get()) await this.engine.sync();
+  }
+
+  /** Sai da conta: cancela o acesso e esquece os arquivos. Os quadros ficam neste navegador. */
   async disconnect(): Promise<void> {
     this.stopTimers();
-    await this.deps.auth.disconnect();
+    try {
+      await this.deps.auth.disconnect();
+    } catch {
+      this.deps.onState('error', 'Não foi possível sair agora. Verifique a internet e tente de novo.');
+      void this.start();
+      return;
+    }
     this.deps.connectedFlag.set(false);
-    this.engine.reset();
+    await this.engine.idle();
+    await this.deps.store.unlink();
     this.deps.onState('off');
   }
 
   dispose(): void {
     this.stopTimers();
-  }
-
-  private startPolling(): void {
-    if (this.poll !== null) return;
-    this.poll = setInterval(() => void this.syncNow(), this.options.pollMs);
   }
 
   private stopTimers(): void {
@@ -134,7 +128,7 @@ export class DriveController {
   }
 }
 
-/** Marca "estava conectado" no `localStorage`. */
+/** Marca "está conectado" no `localStorage`. */
 export function localFlag(key = 'draw4fun:drive-conectado'): Flag {
   return {
     get() {
