@@ -107,9 +107,16 @@ docker run --rm -p 8080:8080 --env-file web/.env.local draw4fun
 Os quadros podem ser sincronizados no Google Drive de quem usa, com o escopo `drive.file`: o app só
 enxerga os arquivos que ele mesmo criou. Ficam na pasta **draw4fun**, com uma pasta por espaço e um
 arquivo `.draw4fun` (JSON) por quadro. Um servidor pequeno, junto do site, renova o acesso sozinho;
-ele não guarda nada e os desenhos não passam por ele.
+ele não guarda nada, e por ele só passam os quadros abertos por um link só para ver.
 
 Sem configurar o ID do cliente, o botão do Drive não aparece e o quadro fica só no navegador.
+
+### Link só para ver
+O botão ao lado do nome do quadro (ou **⋯ → Compartilhar** na lista) cria um link. Quem abre vê o quadro, arrasta e
+dá zoom, sem conta e sem mudar nada; as mudanças aparecem ao recarregar. O arquivo continua privado no seu Drive: o
+link leva o seu acesso cifrado, que só o servidor do site abre, e o servidor entrega só aquele quadro, sem o que foi
+apagado. O link para de funcionar ao clicar em **Parar de compartilhar**, ao mover o quadro para a lixeira, ao sair
+da conta Google (em qualquer aparelho) ou se `GOOGLE_CLIENT_SECRET` mudar.
 
 ### Criar o cliente OAuth (uma vez)
 

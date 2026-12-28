@@ -4,11 +4,13 @@
   import BoardsPanel from './components/BoardsPanel.svelte';
   import DriveMenu from './components/DriveMenu.svelte';
   import LibraryPanel from './components/LibraryPanel.svelte';
+  import ShareDialog from './components/ShareDialog.svelte';
   import StylePanel from './components/StylePanel.svelte';
   import DiagramDialog from './components/DiagramDialog.svelte';
   import { DriveApi } from './lib/drive/api';
   import { ServerAuth } from './lib/drive/auth';
   import { DriveController, localFlag, type DriveUiState } from './lib/drive/controller';
+  import { Sharing } from './lib/drive/share';
   import { type BoardMeta, BoardStore, DEFAULT_WORKSPACE, FIRST_BOARD_NAME, type Workspace } from './lib/boards/store';
   import { initialCamera, worldToScreen, type Camera, type Vec } from './lib/camera';
   import { boardFromJson, isClipboard, loadCore, newBoard } from './lib/core';
@@ -89,6 +91,10 @@
   let boards = $state.raw<BoardMeta[]>([]);
   let currentId = $state<string | null>(null);
   let boardsOpen = $state(false);
+  let sharing = $state.raw<Sharing | null>(null);
+  /** Quadro com a janela de compartilhar aberta. */
+  let sharingId = $state<string | null>(null);
+  const sharingBoard = $derived(boards.find((b) => b.id === sharingId));
   const currentBoard = $derived(boards.find((b) => b.id === currentId));
   let canRedo = $state(false);
   /** Painel de bibliotecas aberto. */
@@ -272,9 +278,11 @@
     const auth = new ServerAuth();
     const back = auth.completeRedirect();
     if (back && !back.ok) notice = back.error;
+    const api = new DriveApi((renew) => auth.token(renew));
+    sharing = new Sharing(api);
     drive = new DriveController({
       auth,
-      drive: new DriveApi((renew) => auth.token(renew)),
+      drive: api,
       store,
       flush: async () => {
         if (autosaver?.hasPending) await autosaver.flush();
@@ -287,6 +295,20 @@
       },
     });
     void drive.start(back?.ok);
+  }
+
+  function openShare(id: string): void {
+    commitText();
+    boardsOpen = false;
+    sharingId = id;
+  }
+
+  /** Arquivo do quadro no Drive, já com o que acabou de ser desenhado. */
+  async function uploadedFile(id: string): Promise<string> {
+    await drive?.syncNow();
+    const file = (await store?.boards())?.find((b) => b.id === id)?.fileId;
+    if (!file) throw new Error('O quadro ainda não foi para o Drive. Verifique a internet e tente de novo.');
+    return file;
   }
 
   async function connectDrive(): Promise<void> {
@@ -1249,16 +1271,23 @@
   </div>
 
   {#if !host && currentBoard}
-    <button
-      class="boards-button"
-      aria-label="Quadros"
-      aria-expanded={boardsOpen}
-      title="Quadros e espaços"
-      onclick={() => (boardsOpen = !boardsOpen)}
-    >
-      <Icon name="menu" size={18} />
-      <span>{currentBoard.name}</span>
-    </button>
+    <div class="board-bar">
+      <button
+        class="boards-button"
+        aria-label="Quadros"
+        aria-expanded={boardsOpen}
+        title="Quadros e espaços"
+        onclick={() => (boardsOpen = !boardsOpen)}
+      >
+        <Icon name="menu" size={18} />
+        <span>{currentBoard.name}</span>
+      </button>
+      {#if driveAvailable}
+        <button class="share-button" aria-label="Compartilhar" title="Compartilhar este quadro" onclick={() => openShare(currentBoard.id)}>
+          <Icon name="share" size={18} />
+        </button>
+      {/if}
+    </div>
     {#if boardsOpen}
       <BoardsPanel
         {workspaces}
@@ -1271,6 +1300,7 @@
         onRenameWorkspace={(id, name) => void changeBoards((s) => s.renameWorkspace(id, name))}
         onMove={(id, ws) => void changeBoards((s) => s.moveBoard(id, ws))}
         onDuplicate={(id) => void duplicateBoard(id)}
+        onShare={driveAvailable ? openShare : undefined}
         onTrash={(id) => void changeBoards((s) => s.trashBoard(id))}
         onRestore={(id) => void changeBoards((s) => s.restoreBoard(id))}
         onDeleteWorkspace={(id) => void deleteWorkspace(id)}
@@ -1375,6 +1405,17 @@
 
   {#if diagram}
     <DiagramDialog title={diagram.title} initialCode={diagram.code} initialLanguage={diagram.language} onInsert={insertDiagram} onClose={() => (diagram = null)} />
+  {/if}
+
+  {#if sharingBoard && sharing}
+    <ShareDialog
+      name={sharingBoard.name}
+      connected={driveState !== 'off' && driveState !== 'connecting' && driveState !== 'needs-auth'}
+      {sharing}
+      file={() => uploadedFile(sharingBoard.id)}
+      onConnect={() => void connectDrive()}
+      onClose={() => (sharingId = null)}
+    />
   {/if}
 
   {#if notice}
@@ -1715,10 +1756,16 @@
     color: #7c2d12;
   }
 
-  .boards-button {
+  .board-bar {
     position: absolute;
     top: max(12px, env(safe-area-inset-top));
     left: max(12px, env(safe-area-inset-left));
+    display: flex;
+    gap: 6px;
+  }
+
+  .boards-button,
+  .share-button {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1733,7 +1780,14 @@
     cursor: pointer;
   }
 
-  .boards-button:hover {
+  .share-button {
+    justify-content: center;
+    width: 48px;
+    padding: 0;
+  }
+
+  .boards-button:hover,
+  .share-button:hover {
     background: #f6f4ef;
   }
 
@@ -1745,7 +1799,7 @@
 
   /* Sem espaço ao lado da barra de ferramentas: desce. */
   @media (max-width: 1240px) {
-    .boards-button {
+    .board-bar {
       top: calc(max(12px, env(safe-area-inset-top)) + 60px);
     }
   }
@@ -1758,6 +1812,11 @@
   }
 
   @media (max-width: 520px) {
+    .boards-button {
+      max-width: 132px;
+      padding: 0 10px;
+    }
+
     .status {
       display: none;
     }

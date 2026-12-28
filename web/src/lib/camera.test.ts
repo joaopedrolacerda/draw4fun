@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_ZOOM, MIN_ZOOM, initialCamera, panBy, screenToWorld, worldToScreen, zoomAt } from './camera';
+import { MAX_ZOOM, MIN_ZOOM, fitCamera, initialCamera, panBy, screenToWorld, worldToScreen, zoomAt } from './camera';
 
 describe('câmera', () => {
   it('tela e mundo são inversos', () => {
@@ -8,6 +8,13 @@ describe('câmera', () => {
     const s = worldToScreen(c, w.x, w.y);
     expect(s.x).toBeCloseTo(120);
     expect(s.y).toBeCloseTo(80);
+  });
+
+  it('mostra a área inteira no meio, sem ampliar', () => {
+    const wide = fitCamera({ x: 100, y: 50, width: 2000, height: 200 }, 1000, 800);
+    expect(wide.zoom).toBe(0.5);
+    expect(worldToScreen(wide, 1100, 150)).toEqual({ x: 500, y: 400 });
+    expect(fitCamera({ x: 0, y: 0, width: 10, height: 10 }, 1000, 800).zoom).toBe(1);
   });
 
   it('arrastar para a direita mostra o que estava à esquerda', () => {

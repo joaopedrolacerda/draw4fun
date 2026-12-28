@@ -27,6 +27,12 @@ export function worldToScreen(c: Camera, wx: number, wy: number): Vec {
   return { x: (wx - c.x) * c.zoom, y: (wy - c.y) * c.zoom };
 }
 
+/** Câmera que mostra a área inteira no meio da tela, sem ampliar além de 100%. */
+export function fitCamera(area: { x: number; y: number; width: number; height: number }, width: number, height: number): Camera {
+  const zoom = clampZoom(Math.min(1, width / area.width, height / area.height));
+  return { x: area.x - (width / zoom - area.width) / 2, y: area.y - (height / zoom - area.height) / 2, zoom };
+}
+
 /** Arrasta a vista: `dx`, `dy` em pixels de tela, no sentido do movimento da mão. */
 export function panBy(c: Camera, dx: number, dy: number): Camera {
   return { ...c, x: c.x - dx / c.zoom, y: c.y - dy / c.zoom };

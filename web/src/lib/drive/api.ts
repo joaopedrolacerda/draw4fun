@@ -10,6 +10,8 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const KIND_KEY = 'draw4fun';
 /** Id do quadro ou do espaço, o mesmo em todos os aparelhos. */
 const ID_KEY = 'draw4funId';
+/** Chave do link só para ver; sem ela, o arquivo não está compartilhado. A mesma de `server/share.ts`. */
+const SHARE_KEY = 'draw4funLink';
 
 // Nomes de quando o app se chamava Rabisco. Quadros e pastas com eles continuam sendo
 // achados e são renomeados na primeira sincronização (mesmo arquivo, mesmo conteúdo).
@@ -209,6 +211,17 @@ export class DriveApi implements DriveLike {
       },
       move,
     );
+  }
+
+  /** Chave do link só para ver, ou `null` se o quadro não está compartilhado. */
+  async shareKey(fileId: string): Promise<string | null> {
+    const f = await this.json<RawFile>(`${API}/files/${encodeURIComponent(fileId)}?fields=id,appProperties`);
+    return f.appProperties?.[SHARE_KEY] ?? null;
+  }
+
+  /** Liga o link com uma chave nova, ou desliga com `null`. Os links com outra chave param de abrir. */
+  setShareKey(fileId: string, key: string | null): Promise<void> {
+    return this.rename(fileId, { appProperties: { [SHARE_KEY]: key } });
   }
 
   /** Muda só os metadados (nome, marcas, pasta) de um arquivo ou pasta. */

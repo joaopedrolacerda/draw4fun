@@ -1,9 +1,10 @@
 // Login com Google pelo servidor (OAuth 2.0, código de autorização), para o acesso ao Drive se
 // renovar sozinho. Não há banco: o refresh token fica num cookie HttpOnly, cifrado, no navegador
-// de quem usa. O site só recebe o token de acesso, que dura cerca de 1 hora. Desenho nenhum
-// passa por aqui: o navegador fala direto com o Drive.
+// de quem usa. O site só recebe o token de acesso, que dura cerca de 1 hora. O navegador fala direto
+// com o Drive; por aqui só passam os quadros abertos por um link só para ver (`share.ts`).
 
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createShare } from './share.ts';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -22,9 +23,15 @@ export interface AuthConfig {
   fetch?: typeof fetch;
 }
 
-/** Cifra e decifra o refresh token. A chave sai do segredo do cliente: trocou o segredo, entra de novo. */
-function sealer(secret: string) {
-  const key = Buffer.from(hkdfSync('sha256', secret, 'draw4fun', 'cookie-de-sessao', 32));
+/** Acesso renovado; `ended`: o Google cancelou de vez; `failed`: passageiro. */
+export type Renewal = { token: string; expiresIn: number } | 'ended' | 'failed';
+
+/**
+ * Cifra e decifra o refresh token. A chave sai do segredo do cliente: trocou o segredo, entra de novo.
+ * Cada `use` tem a sua chave: um link não serve de cookie, nem o contrário.
+ */
+function sealer(secret: string, use: 'cookie-de-sessao' | 'link-do-quadro') {
+  const key = Buffer.from(hkdfSync('sha256', secret, 'draw4fun', use, 32));
   return {
     seal(text: string): string {
       const iv = randomBytes(12);
@@ -62,7 +69,8 @@ function sameText(a: string, b: string): boolean {
 /** Trata `/api/auth/*`; devolve `null` para qualquer outro caminho. */
 export function createAuthHandler(config: AuthConfig): (req: Request) => Promise<Response | null> {
   const doFetch: typeof fetch = config.fetch ?? ((...args) => fetch(...args));
-  const { seal, open } = sealer(config.clientSecret);
+  const { seal, open } = sealer(config.clientSecret, 'cookie-de-sessao');
+  const share = createShare({ ...sealer(config.clientSecret, 'link-do-quadro'), renew, fetch: doFetch });
   const configured = config.clientId !== '' && config.clientSecret !== '';
 
   function cookie(url: URL, name: string, value: string, maxAge: number): string {
@@ -132,12 +140,7 @@ export function createAuthHandler(config: AuthConfig): (req: Request) => Promise
     }
   }
 
-  async function token(req: Request, url: URL): Promise<Response> {
-    const clear = cookie(url, SESSION_COOKIE, '', 0);
-    const sealed = readCookie(req, SESSION_COOKIE);
-    if (!sealed) return reply(401, { error: 'entrar' });
-    const refresh = open(sealed);
-    if (!refresh) return reply(401, { error: 'entrar' }, [clear]);
+  async function renew(refresh: string): Promise<Renewal> {
     try {
       const res = await google(TOKEN_URL, {
         grant_type: 'refresh_token',
@@ -147,16 +150,50 @@ export function createAuthHandler(config: AuthConfig): (req: Request) => Promise
       });
       const body = (await res.json()) as { access_token?: string; expires_in?: number; error?: string };
       // Só isto quer dizer que o acesso acabou; o resto é passageiro e não derruba a sessão.
-      if (body.error === 'invalid_grant') return reply(401, { error: 'entrar' }, [clear]);
+      if (body.error === 'invalid_grant') return 'ended';
       if (!res.ok || !body.access_token) {
         console.error('O Google não renovou o acesso:', body.error ?? res.status);
-        return reply(502, { error: 'google' });
+        return 'failed';
       }
-      return reply(200, { accessToken: body.access_token, expiresIn: body.expires_in ?? 3600 }, [
-        cookie(url, SESSION_COOKIE, sealed, SESSION_MAX_AGE),
-      ]);
+      return { token: body.access_token, expiresIn: body.expires_in ?? 3600 };
     } catch (e) {
       console.error('Falha ao falar com o Google', e);
+      return 'failed';
+    }
+  }
+
+  async function token(req: Request, url: URL): Promise<Response> {
+    const clear = cookie(url, SESSION_COOKIE, '', 0);
+    const sealed = readCookie(req, SESSION_COOKIE);
+    if (!sealed) return reply(401, { error: 'entrar' });
+    const refresh = open(sealed);
+    if (!refresh) return reply(401, { error: 'entrar' }, [clear]);
+    const access = await renew(refresh);
+    if (access === 'ended') return reply(401, { error: 'entrar' }, [clear]);
+    if (access === 'failed') return reply(502, { error: 'google' });
+    return reply(200, { accessToken: access.token, expiresIn: access.expiresIn }, [
+      cookie(url, SESSION_COOKIE, sealed, SESSION_MAX_AGE),
+    ]);
+  }
+
+  /** Cria o texto do link para um arquivo de quem está conectado. */
+  function shareLink(req: Request, url: URL): Response {
+    const sealed = readCookie(req, SESSION_COOKIE);
+    const refresh = sealed ? open(sealed) : null;
+    if (!refresh) return reply(401, { error: 'entrar' });
+    const link = share.link(refresh, url.searchParams.get('file') ?? '', url.searchParams.get('key') ?? '');
+    return link ? reply(200, { link }) : reply(400, { error: 'pedido' });
+  }
+
+  /** Quadro de um link. O link vem num cabeçalho, para não ficar em registros de endereços. */
+  async function shared(req: Request): Promise<Response> {
+    try {
+      const board = await share.read(req.headers.get('x-draw4fun-link') ?? '');
+      if (board === 'gone') return reply(404, { error: 'link' });
+      if (board === 'failed') return reply(502, { error: 'google' });
+      return reply(200, board);
+    } catch (e) {
+      console.error('Falha ao abrir um quadro compartilhado', e);
       return reply(502, { error: 'google' });
     }
   }
@@ -180,11 +217,13 @@ export function createAuthHandler(config: AuthConfig): (req: Request) => Promise
     const route = `${req.method} ${url.pathname.slice('/api/auth/'.length)}`;
     if (route === 'GET login') return login(url);
     if (route === 'GET callback') return callback(req, url);
-    if (route === 'POST token' || route === 'POST logout') {
+    if (['POST token', 'POST logout', 'POST share', 'POST shared'].includes(route)) {
       // Só a própria página pode pedir: outro site mandaria a origem dele.
       if (req.headers.get('origin') !== url.origin) return reply(403, { error: 'origem' });
       if (!configured) return reply(503, { error: 'config' });
-      return route === 'POST token' ? token(req, url) : logout(req, url);
+      if (route === 'POST token') return token(req, url);
+      if (route === 'POST share') return shareLink(req, url);
+      return route === 'POST shared' ? shared(req) : logout(req, url);
     }
     return reply(404, { error: 'rota' });
   };

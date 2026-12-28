@@ -15,6 +15,7 @@
     onRenameWorkspace,
     onMove,
     onDuplicate,
+    onShare,
     onTrash,
     onRestore,
     onDeleteWorkspace,
@@ -31,6 +32,8 @@
     onRenameWorkspace: (id: string, name: string) => void;
     onMove: (id: string, workspaceId: string) => void;
     onDuplicate: (id: string) => void;
+    /** Ausente quando não há Drive. */
+    onShare?: ((id: string) => void) | undefined;
     onTrash: (id: string) => void;
     onRestore: (id: string) => void;
     onDeleteWorkspace: (id: string) => void;
@@ -177,6 +180,7 @@
                 <div class="actions">
                   <button onclick={() => startRename(b.id, b.name)}>Renomear</button>
                   <button onclick={() => act(() => onDuplicate(b.id))}>Duplicar</button>
+                  {#if onShare}<button onclick={() => act(() => onShare(b.id))}>Compartilhar</button>{/if}
                   {#if spaces.length > 1}
                     <label>
                       Mover para

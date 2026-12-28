@@ -8,7 +8,7 @@ function toRequest(req: IncomingMessage): Request {
   // O HTTPS termina antes daqui (no Railway); o protocolo de verdade vem neste cabeçalho.
   const proto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim() === 'https' ? 'https' : 'http';
   const headers = new Headers();
-  for (const name of ['cookie', 'origin']) {
+  for (const name of ['cookie', 'origin', 'x-draw4fun-link']) {
     const value = req.headers[name];
     if (typeof value === 'string') headers.set(name, value);
   }
