@@ -11,6 +11,7 @@ Interface e textos em português do Brasil.
 | `core-wasm/` | Ponte wasm-bindgen para a web. Só traduz tipos; regra nenhuma aqui. |
 | `web/` | Site: Vite + Svelte 5 + TypeScript. O canvas usa Canvas 2D. Em `web/server/`, o login com Google (Node, sem dependências). |
 | `obsidian/` | Plugin do Obsidian (só desktop): monta o `App.svelte` da web numa aba e salva em arquivos `.draw4fun` do vault. |
+| `mcp/` | Servidor MCP local (Node): o Claude lê, cria e edita quadros no Drive. Usa o núcleo, o `DriveApi` e o merge da web. |
 | `fixtures/` | JSON de exemplo lido pelos testes do Rust e do TS. |
 
 Ordem do projeto: web primeiro, com login Google e sincronização no Drive; depois o app Swift
@@ -32,6 +33,7 @@ Ordem do projeto: web primeiro, com login Google e sincronização no Drive; dep
 - Mudança vinda de outra aba ou do Drive entra por `mergeStored` no `App.svelte`, que não marca o quadro como mudado: senão as abas ficariam regravando uma à outra. Compare conteúdos com `sameContent`, nunca pelo texto (a ordem dos elementos varia).
 - Drive: escopo `drive.file`. Cada espaço é uma pasta dentro de "draw4fun" e cada quadro um arquivo, achados pelas marcas `draw4fun` e `draw4funId`, não pelo nome. A lixeira é a do Drive (30 dias).
 - Login: o servidor (`web/server/`) troca o código do Google e guarda o refresh token num cookie `HttpOnly` cifrado; a página só pede tokens de acesso em `/api/auth/token`. Só 401 quer dizer "entre de novo"; o resto é passageiro. O ID do cliente vem de `VITE_GOOGLE_CLIENT_ID` e o segredo de `GOOGLE_CLIENT_SECRET` (sem `VITE_`, para nunca ir ao site). Não use pop-up: a política de segurança da página do Google trava o login.
+- MCP (`mcp/src/`): `server` (ferramentas), `boards` (Drive), `drawing` (caixas, setas e textos pelo núcleo), `layout` (posição automática), `login`. Texto de caixa é um `text` com o centro dentro do retângulo: mudou a caixa, leve o texto junto. Toda gravação confere o Drive e junta antes de enviar. Nada na saída padrão além do protocolo.
 - Seta é uma lista de pontos (`points: [[x, y], ...]`, ponta no último): a ferramenta faz setas retas de dois pontos; mais pontos fazem dobras. Boneco (`figure`) é uma caixa onde o núcleo desenha cabeça, tronco, braços e pernas.
 - Diagramas usam a biblioteca oficial do Mermaid (`web/src/lib/mermaid.ts`), baixada só quando a janela de diagrama abre, com rótulos em SVG puro (`htmlLabels: false`) e fonte Kalam. A configuração do Mermaid é global, então os desenhos passam por uma fila (`renderSvg`), cada um com o seu visual. Os modelos (fluxograma, sequência, classes, estados, entidade-relacionamento) ficam em `TEMPLATES`.
   - Padrão, elementos editáveis (`renderMermaidShapes`): SVG em visual `classic`, posto fora da tela e transparente (com `visibility: hidden` tudo pareceria escondido), lido por `extractShapes` em `lib/diagramShapes.ts`. Retângulo com borda vira `rectangle`; caminhos, polígonos, círculos e linhas viram `arrow` (com `head` quando o `marker-end` é de seta, senão `head: false`, que é só a linha); `text` vira texto, uma linha por `tspan` filho. Fora: `defs`/`marker`, retângulos só com preenchimento (fundo de rótulo) e formas só com preenchimento maiores que 30 px. `dedupe` tira traços repetidos (o Mermaid desenha contornos em dobro ou em pedaços). `Editor.insertDiagram` encaixa tudo no centro da tela, com a tinta atual, num passo só do desfazer e já selecionado.
@@ -64,6 +66,7 @@ Rust fica em `~/.cargo/bin` (`export PATH="$HOME/.cargo/bin:$PATH"` se faltar).
   - `npm test` e `npm run check`, como na web.
   - `npm run build`: gera `obsidian/dist/` (`main.js`, `styles.css`, `manifest.json`).
   - `npm run test:e2e`: depois do build, roda o `main.js` no Chrome instalado, com a API do Obsidian imitada (`e2e/fakeObsidian.js`).
+- Em `mcp/` (precisa também do `npm install` em `web/`): `npm test`, `npm run check`, `npm run build` (gera `dist/draw4fun-mcp.js`, um arquivo só) e `npm run login`.
 - Produção: `Dockerfile` na raiz (Rust → WASM, Vite, Caddy servindo `web/dist` na porta `$PORT` e repassando `/api` ao Node, que inicia o Caddy), usado pelo Railway. Versões do wasm-pack e do wasm-bindgen-cli ficam fixas no Dockerfile; ao subir o `wasm-bindgen` no `Cargo.lock`, suba lá também.
 - O WASM gerado vai para `web/src/lib/core/pkg/`, fora do git. Ele sai de `scripts/build-wasm.sh`.
 

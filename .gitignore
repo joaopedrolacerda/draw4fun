@@ -5,3 +5,4 @@ web/src/lib/core/pkg/
 .DS_Store
 web/.env.local
 obsidian/dist/
+mcp/dist/

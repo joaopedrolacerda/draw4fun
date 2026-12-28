@@ -36,6 +36,21 @@ cp dist/* /caminho/do/vault/.obsidian/plugins/draw4fun/
 No Obsidian: **Configurações → Plugins da comunidade**, permita plugins da comunidade e ative o **draw4fun**.
 Para criar um quadro, use o ícone de lápis na lateral, o comando "Novo quadro" ou o botão direito numa pasta.
 
+## MCP: o Claude nos seus quadros
+Programa local que deixa o Claude listar, ler, criar e editar quadros, direto no seu Drive. O site aberto
+mostra as mudanças em até 30 segundos. Ele não apaga quadros.
+
+1. No Google Cloud, no cliente OAuth, acrescente `http://localhost:8765/callback` em **URIs de redirecionamento
+   autorizados**, e tenha o ID e a chave secreta em `web/.env.local`.
+2. Gere, entre com Google e ligue ao Claude Code:
+   ```bash
+   cd web && npm install && cd ../mcp && npm install && npm run build && npm run login
+   claude mcp add draw4fun -s user -- node "$PWD/dist/draw4fun-mcp.js"
+   ```
+
+O acesso fica em `~/.config/draw4fun/mcp.json`, legível só pelo seu usuário. Para desligar, apague esse arquivo
+e remova o draw4fun em https://myaccount.google.com/connections (isso também desconecta o site).
+
 ## Mapa mental, texto na linha e bibliotecas
 - **Mapa mental:** o botão na barra cria a ideia central. Tab cria um ramo, Enter um irmão, clique duplo ou F2
   edita. Os ramos se arrumam sozinhos e acompanham a ideia ao arrastar, copiar ou apagar.

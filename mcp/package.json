@@ -1,0 +1,27 @@
+{
+  "name": "draw4fun-mcp",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "wasm": "../scripts/build-wasm.sh",
+    "wasm:dev": "../scripts/build-wasm.sh --dev",
+    "prebuild": "npm run wasm",
+    "build": "vite build",
+    "login": "node --env-file=../web/.env.local dist/draw4fun-mcp.js login",
+    "check": "tsc --noEmit",
+    "pretest": "npm run wasm:dev",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "opentype.js": "^2.0.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

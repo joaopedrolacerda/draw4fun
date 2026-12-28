@@ -184,7 +184,7 @@
   }
 
   /* Telas estreitas: desce para não brigar com a barra de ferramentas. */
-  @media (max-width: 900px) {
+  @media (max-width: 1100px) {
     .drive {
       top: calc(max(12px, env(safe-area-inset-top)) + 60px);
     }
